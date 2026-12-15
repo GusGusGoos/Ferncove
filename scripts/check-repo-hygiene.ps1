@@ -136,3 +136,4 @@ foreach ($path in $mustKeep) {
     if (Test-GitIgnored $path) { Fail ".gitignore ignores needed file $path" }
 }
 Write-Host "[hygiene] ignore rules verified"
+exit 0
