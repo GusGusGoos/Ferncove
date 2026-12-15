@@ -251,8 +251,12 @@ impl World {
     }
 
     pub fn relative_take_dir(&self, take: &Path) -> Result<String> {
-        let take = crate::runner::strip_verbatim(take);
-        let base = crate::runner::strip_verbatim(&self.dir);
+        let take = crate::runner::strip_verbatim(
+            &fs::canonicalize(take).unwrap_or_else(|_| take.to_path_buf()),
+        );
+        let base = crate::runner::strip_verbatim(
+            &fs::canonicalize(&self.dir).unwrap_or_else(|_| self.dir.clone()),
+        );
         let rel = take
             .strip_prefix(&base)
             .with_context(|| format!("{} is not inside the world", take.display()))?;
@@ -260,7 +264,7 @@ impl World {
         if !rel.starts_with("recordings/") {
             anyhow::bail!("take path is outside recordings/: {rel}");
         }
-        if rel.contains("..") {
+        if rel.contains("..") || !crate::model::is_safe_take_dir(&rel) {
             anyhow::bail!("take path contains ..");
         }
         Ok(rel)

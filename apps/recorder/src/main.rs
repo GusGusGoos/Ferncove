@@ -69,7 +69,11 @@ fn parse_args() -> Result<Args> {
             "--skip-verify" => out.skip_verify = true,
             "--seconds" => {
                 let v = value("--seconds")?;
-                out.seconds = v.parse::<f64>().context("--seconds must be a number")?;
+                let seconds = v.parse::<f64>().context("--seconds must be a number")?;
+                if !seconds.is_finite() || seconds < 0.0 {
+                    anyhow::bail!("--seconds must be a finite, non-negative number");
+                }
+                out.seconds = seconds;
             }
             "--export-dir" => out.export_dir = Some(PathBuf::from(value("--export-dir")?)),
             "smoke" | "verify" | "help" | "version" if out.command.is_none() && inline.is_none() => {

@@ -1,0 +1,16 @@
+{
+  "bytes": 68364,
+  "cube_pct": 12.5,
+  "dropped": 0,
+  "duration_s": 1.2,
+  "errors": 0,
+  "passed": true,
+  "quality": "good",
+  "rows": 24,
+  "state_errors": 0,
+  "ticks": 24,
+  "view_pct": 25.0,
+  "view_state_pct": 100.0,
+  "warnings": 0,
+  "write_errors": 0
+}

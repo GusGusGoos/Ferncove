@@ -1,8 +1,7 @@
 # Stage a self-contained Ferncove Recorder bundle directory (and optionally a ZIP).
 #
 #   powershell -ExecutionPolicy Bypass -File .\scripts\stage.ps1
-#   powershell -ExecutionPolicy Bypass -File .\scripts\stage.ps1 -Zip `
-#       -LuantiSource C:\path\to\luanti -ValidatorExe C:\path\to\validator.exe
+#   powershell -ExecutionPolicy Bypass -File .\scripts\stage.ps1 -Zip
 #   powershell -ExecutionPolicy Bypass -File .\scripts\stage.ps1 -OutDir C:\temp\recorder-stage
 #
 # The bundle layout:
@@ -28,14 +27,18 @@ param(
 $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot
 $recorder = (Resolve-Path (Join-Path $here '..')).Path
-$apps = (Resolve-Path (Join-Path $recorder '..')).Path
 
 if (-not $OutDir) { $OutDir = Join-Path $recorder 'dist' }
-if (-not $LuantiSource -and -not [string]::IsNullOrWhiteSpace($env:FERNCOVE_LUANTI_SOURCE)) {
-    $LuantiSource = $env:FERNCOVE_LUANTI_SOURCE
+if ([string]::IsNullOrWhiteSpace($LuantiSource)) {
+    if (-not [string]::IsNullOrWhiteSpace($env:FERNCOVE_LUANTI_SOURCE)) {
+        $LuantiSource = $env:FERNCOVE_LUANTI_SOURCE
+    } elseif (-not [string]::IsNullOrWhiteSpace($env:MINIAGI_LUANTI_SOURCE)) {
+        # Legacy environment variable used before the Ferncove rename.
+        $LuantiSource = $env:MINIAGI_LUANTI_SOURCE
+    }
 }
-if (-not $LuantiSource) {
-    throw "Luanti source tree not specified: pass -LuantiSource <dir> or set FERNCOVE_LUANTI_SOURCE (a Luanti 5.18.1 tree with Mineclonia 0.124.1 installed)"
+if ([string]::IsNullOrWhiteSpace($LuantiSource)) {
+    throw "Luanti source tree not specified: pass -LuantiSource <dir> or set FERNCOVE_LUANTI_SOURCE (or legacy MINIAGI_LUANTI_SOURCE) to a Luanti 5.18.1 tree with Mineclonia 0.124.1 installed"
 }
 if (-not $ValidatorExe -and -not [string]::IsNullOrWhiteSpace($env:FERNCOVE_VALIDATOR_EXE)) {
     $ValidatorExe = $env:FERNCOVE_VALIDATOR_EXE
@@ -79,28 +82,32 @@ function Copy-Tree([string]$src, [string]$dst) {
 }
 
 function Get-FileSha256([string]$path) {
-    return (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLower()
+    return (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
 }
 
 # Matches src/paths.rs tree_hash: sorted rel path (forward slashes) + NUL + file bytes.
 function Get-TreeSha256([string]$dir) {
     $root = (Resolve-Path -LiteralPath $dir).Path
-    $files = Get-ChildItem -LiteralPath $root -Recurse -File -Force | ForEach-Object {
+    $map = New-Object 'System.Collections.Generic.Dictionary[string,string]' ([System.StringComparer]::Ordinal)
+    Get-ChildItem -LiteralPath $root -Recurse -File -Force | ForEach-Object {
         $rel = $_.FullName.Substring($root.Length + 1).Replace('\', '/')
-        [pscustomobject]@{ Rel = $rel; Full = $_.FullName }
-    } | Sort-Object Rel
+        $map[$rel] = $_.FullName
+    }
+    $rels = New-Object 'string[]' $map.Count
+    $map.Keys.CopyTo($rels, 0)
+    [Array]::Sort($rels, [System.StringComparer]::Ordinal)
     $sha = [System.Security.Cryptography.SHA256]::Create()
     $ms = New-Object System.IO.MemoryStream
     try {
-        foreach ($f in $files) {
-            $rb = [System.Text.Encoding]::UTF8.GetBytes($f.Rel)
+        foreach ($rel in $rels) {
+            $rb = [System.Text.Encoding]::UTF8.GetBytes($rel)
             $ms.Write($rb, 0, $rb.Length)
             $ms.WriteByte(0)
-            $bytes = [System.IO.File]::ReadAllBytes($f.Full)
+            $bytes = [System.IO.File]::ReadAllBytes($map[$rel])
             $ms.Write($bytes, 0, $bytes.Length)
         }
         $hash = $sha.ComputeHash($ms.ToArray())
-        return ([BitConverter]::ToString($hash) -replace '-', '').ToLower()
+        return ([BitConverter]::ToString($hash) -replace '-', '').ToLowerInvariant()
     } finally {
         $ms.Dispose()
         $sha.Dispose()
@@ -109,7 +116,9 @@ function Get-TreeSha256([string]$dir) {
 
 Write-Host "[stage] copying portable Luanti (clean subset)"
 $luantiDst = Join-Path $stage 'luanti'
-foreach ($d in 'bin','builtin','client','clientmods','fonts','games','locale','mods','textures') {
+$sourceMods = Join-Path $LuantiSource 'mods'
+if (-not (Test-Path -LiteralPath $sourceMods)) { throw "Luanti folder missing: $sourceMods" }
+foreach ($d in 'bin','builtin','client','clientmods','fonts','games','locale','textures') {
     $src = Join-Path $LuantiSource $d
     if (-not (Test-Path -LiteralPath $src)) { throw "Luanti folder missing: $src" }
     Copy-Tree $src (Join-Path $luantiDst $d)
@@ -118,11 +127,36 @@ foreach ($d in 'bin','builtin','client','clientmods','fonts','games','locale','m
 $mtg = Join-Path $luantiDst 'games\minetest_game'
 if (Test-Path -LiteralPath $mtg) { Remove-Item -LiteralPath $mtg -Recurse -Force }
 
+# Do not copy the source mods directory wholesale: an unrelated or observer mod
+# installed in the Luanti tree must never leak into the Recorder bundle.
+$pinnedMods = @('miniagi_agent','miniagi_bridge','miniagi_recorder','miniagi_collector')
 Write-Host "[stage] copying pinned mods"
-foreach ($m in 'miniagi_agent','miniagi_bridge','miniagi_recorder','miniagi_collector') {
+$modsDst = Join-Path $luantiDst 'mods'
+New-Item -ItemType Directory -Force -Path $modsDst | Out-Null
+$modsHere = Join-Path $sourceMods 'mods_here.txt'
+if (Test-Path -LiteralPath $modsHere) {
+    Copy-Item -LiteralPath $modsHere -Destination (Join-Path $modsDst 'mods_here.txt') -Force
+}
+foreach ($m in $pinnedMods) {
     $src = Join-Path $modsSrc $m
     if (-not (Test-Path -LiteralPath $src)) { throw "mod missing: $src" }
-    Copy-Tree $src (Join-Path $luantiDst "mods\$m")
+    Copy-Tree $src (Join-Path $modsDst $m)
+}
+$unexpected = @(Get-ChildItem -LiteralPath $modsDst -Force | Where-Object {
+    if ($_.PSIsContainer) {
+        $pinnedMods -notcontains $_.Name
+    } else {
+        $_.Name -ne 'mods_here.txt'
+    }
+})
+if ($unexpected.Count -gt 0) {
+    $names = ($unexpected | ForEach-Object { $_.Name }) -join ', '
+    throw "unexpected entries in staged luanti\mods: $names (only the four pinned mods are allowed)"
+}
+foreach ($entry in (Get-ChildItem -LiteralPath $modsDst -Force)) {
+    if ($entry.Name -match '(?i)observer') {
+        throw "observer mod is not allowed in the Recorder bundle: $($entry.Name)"
+    }
 }
 
 Write-Host "[stage] copying validator"

@@ -1,5 +1,8 @@
+use std::io::Read;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use serde::Deserialize;
@@ -83,7 +86,19 @@ impl Report {
     }
 }
 
+/// A 10-hour take can legitimately take a while to check, but a wedged
+/// validator must not hang validation/export forever.
+pub const VALIDATOR_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+
 pub fn run_check(bundle: &BundlePaths, take_dir: &Path) -> Result<Report> {
+    run_check_with_timeout(bundle, take_dir, VALIDATOR_TIMEOUT)
+}
+
+fn run_check_with_timeout(
+    bundle: &BundlePaths,
+    take_dir: &Path,
+    timeout: Duration,
+) -> Result<Report> {
     let mut cmd = Command::new(&bundle.validator);
     cmd.arg("dataset")
         .arg("check")
@@ -91,21 +106,103 @@ pub fn run_check(bundle: &BundlePaths, take_dir: &Path) -> Result<Report> {
         .arg(take_dir)
         .arg("--json")
         .arg("--min-minutes")
-        .arg("0");
+        .arg("0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
-    let output = cmd
-        .output()
+    let mut child = cmd
+        .spawn()
         .with_context(|| format!("run {}", bundle.validator.display()))?;
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let out_thread = thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut pipe) = stdout_pipe {
+            let _ = pipe.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let err_thread = thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut pipe) = stderr_pipe {
+            let _ = pipe.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait().context("wait for validator")? {
+            Some(status) => break status,
+            None => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = out_thread.join();
+                    let _ = err_thread.join();
+                    anyhow::bail!(
+                        "validator timed out after {} seconds: {}",
+                        timeout.as_secs(),
+                        bundle.validator.display()
+                    );
+                }
+                thread::sleep(Duration::from_millis(25));
+            }
+        }
+    };
+    let stdout_bytes = out_thread
+        .join()
+        .map_err(|_| anyhow::anyhow!("validator stdout reader panicked"))?;
+    let stderr_bytes = err_thread
+        .join()
+        .map_err(|_| anyhow::anyhow!("validator stderr reader panicked"))?;
+    let stdout = String::from_utf8_lossy(&stdout_bytes);
+    let stderr = String::from_utf8_lossy(&stderr_bytes);
     let report: Report = serde_json::from_str(stdout.trim()).with_context(|| {
         format!(
             "parse validator JSON (exit {:?})\nstdout:\n{}\nstderr:\n{}",
-            output.status.code(),
+            status.code(),
             stdout,
             stderr
         )
     })?;
     Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn usable_requires_passed_rows_ticks_and_no_errors() {
+        let base = Report {
+            passed: true,
+            rows: 10,
+            ticks: 10,
+            ..Report::default()
+        };
+        assert!(base.usable());
+        assert!(!Report { passed: false, ..base.clone() }.usable());
+        assert!(!Report { rows: 0, ..base.clone() }.usable());
+        assert!(!Report { ticks: 0, ..base.clone() }.usable());
+        assert!(!Report { errors_dropped: 1, ..base.clone() }.usable());
+        assert!(!Report { errors: vec!["bad".into()], ..base.clone() }.usable());
+    }
+
+    #[test]
+    fn summary_truncates_long_lists_and_counts_dropped_errors() {
+        let report = Report {
+            passed: false,
+            errors: (0..60).map(|i| format!("error {i}")).collect(),
+            warnings: (0..55).map(|i| format!("warning {i}")).collect(),
+            errors_dropped: 4,
+            ..Report::default()
+        };
+        let summary = report.summary();
+        assert_eq!(summary.errors, 64);
+        assert_eq!(summary.error_lines.len(), 50);
+        assert_eq!(summary.warning_lines.len(), 50);
+        assert!(!summary.passed);
+    }
 }

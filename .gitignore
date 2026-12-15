@@ -26,7 +26,34 @@ worlds/
 *.log
 *.jsonl.tmp
 *.zip.part
+*.zip.sha256
 *.tmp
+
+# Raw datasets, exported bundles and archives are never committed to GitHub;
+# share them through the external dataset hosting described in the docs.
+*.zip
+*.jsonl
+*.ndjson
+*.bundle
+# Synthetic 24-row golden fixture for Reviewer tests (not a gameplay dataset;
+# see apps/reviewer/tests/fixtures/recorder-export/README.txt).
+!apps/reviewer/tests/fixtures/recorder-export/take/000001.jsonl
+!apps/reviewer/tests/fixtures/recorder-export/take/000002.jsonl
+bundles/
+exports/
+
+# Local credentials and runtime state
+.env
+.env.*
+*.token
+*.key
+*.pem
+*.pfx
+publish.token
+join.token
+observe-cred.json
+*.local
+*.local.conf
 
 # Editor / OS noise
 .vscode/

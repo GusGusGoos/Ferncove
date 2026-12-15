@@ -30,8 +30,11 @@ const MK_LBUTTON: WPARAM = 0x0001;
 const MK_RBUTTON: WPARAM = 0x0002;
 
 const MAPVK_VK_TO_VSC: UINT = 0;
+const MAPVK_VK_TO_VSC_EX: UINT = 4;
+const DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2: isize = -4;
 const TH32CS_SNAPPROCESS: DWORD = 0x0000_0002;
 const INVALID_HANDLE_VALUE: HANDLE = -1isize;
+const SW_SHOW: i32 = 5;
 const SW_RESTORE: i32 = 9;
 const VK_MENU: u8 = 0x12;
 const KEYEVENTF_KEYUP: u32 = 0x0002;
@@ -113,6 +116,7 @@ extern "system" {
     fn GetWindowThreadProcessId(hwnd: HWND, lpdwndProcessId: *mut DWORD) -> DWORD;
     fn IsWindowVisible(hwnd: HWND) -> BOOL;
     fn IsWindow(hwnd: HWND) -> BOOL;
+    fn IsIconic(hwnd: HWND) -> BOOL;
     fn GetWindowRect(hwnd: HWND, lprect: *mut RECT) -> BOOL;
     fn GetClientRect(hwnd: HWND, lprect: *mut RECT) -> BOOL;
     fn GetWindowTextW(hwnd: HWND, lpString: *mut u16, nMaxCount: i32) -> i32;
@@ -127,6 +131,7 @@ extern "system" {
     fn keybd_event(bVk: u8, bScan: u8, dwFlags: u32, dwExtraInfo: usize);
     fn SetCursorPos(x: i32, y: i32) -> BOOL;
     fn ClientToScreen(hwnd: HWND, lpPoint: *mut POINT) -> BOOL;
+    fn SetProcessDpiAwarenessContext(value: isize) -> BOOL;
 }
 
 #[link(name = "kernel32")]
@@ -140,6 +145,12 @@ extern "system" {
         handler: Option<unsafe extern "system" fn(DWORD) -> BOOL>,
         add: BOOL,
     ) -> BOOL;
+}
+
+/// Opt into per-monitor DPI awareness so `GetClientRect`/`ClientToScreen` and
+/// `SetCursorPos` use the same physical pixels as the client's formspec.
+pub fn enable_dpi_awareness() -> bool {
+    unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) != 0 }
 }
 
 #[derive(Clone, Debug)]
@@ -285,7 +296,12 @@ pub fn focus_window(hwnd: HWND, timeout_ms: u64) -> bool {
         return false;
     }
     unsafe {
-        ShowWindow(hwnd, SW_RESTORE);
+        // SW_RESTORE unmaximizes a maximized window; only restore if minimized.
+        if IsIconic(hwnd) != 0 {
+            ShowWindow(hwnd, SW_RESTORE);
+        } else {
+            ShowWindow(hwnd, SW_SHOW);
+        }
         BringWindowToTop(hwnd);
     }
     let deadline = Instant::now() + Duration::from_millis(timeout_ms);
@@ -326,12 +342,23 @@ pub fn focus_window(hwnd: HWND, timeout_ms: u64) -> bool {
         // the game as a held key.
         if !tried_alt {
             tried_alt = true;
+            struct AltGuard;
+            impl Drop for AltGuard {
+                fn drop(&mut self) {
+                    unsafe {
+                        keybd_event(VK_MENU, ALT_SCANCODE, KEYEVENTF_KEYUP, 0);
+                    }
+                }
+            }
             unsafe {
                 keybd_event(VK_MENU, ALT_SCANCODE, 0, 0);
-                thread::sleep(Duration::from_millis(30));
-                SetForegroundWindow(hwnd);
-                keybd_event(VK_MENU, ALT_SCANCODE, KEYEVENTF_KEYUP, 0);
             }
+            let guard = AltGuard;
+            thread::sleep(Duration::from_millis(30));
+            unsafe {
+                SetForegroundWindow(hwnd);
+            }
+            drop(guard);
             if is_foreground(hwnd) {
                 return true;
             }
@@ -353,21 +380,49 @@ pub fn client_rect(hwnd: HWND) -> Option<RECT> {
     }
 }
 
-pub fn client_center(hwnd: HWND) -> (i32, i32) {
-    match client_rect(hwnd) {
-        Some(r) => (r.width() / 2, r.height() / 2),
-        None => (1, 1),
-    }
+pub fn client_center(hwnd: HWND) -> Option<(i32, i32)> {
+    client_rect(hwnd).map(|r| (r.width() / 2, r.height() / 2))
+}
+
+/// Extended keys that need bit 24 set in `WM_KEYUP`/`WM_KEYDOWN` lParam.
+/// `MapVirtualKeyW(MAPVK_VK_TO_VSC_EX)` does not report the 0xE0 prefix on all
+/// Windows versions, so also recognize the standard extended virtual keys.
+fn is_extended_vk(vk: UINT) -> bool {
+    matches!(
+        vk,
+        0x03 // Ctrl+Break
+            | 0x21..=0x28 // PageUp, PageDown, End, Home, arrows
+            | 0x2C // PrintScreen
+            | 0x2D | 0x2E // Insert, Delete
+            | 0x5B | 0x5C | 0x5D // Left/Right Windows, Applications
+            | 0x6F // Numpad divide
+            | 0x90 // NumLock
+            | 0xA3 | 0xA5 // Right Ctrl, Right Alt
+            | 0xAD..=0xB7 // media/browser keys
+    )
 }
 
 fn key_lparam(vk: UINT, down: bool) -> LPARAM {
-    let scancode = (unsafe { MapVirtualKeyW(vk, MAPVK_VK_TO_VSC) } & 0xFF) as u32;
+    let vsc = unsafe { MapVirtualKeyW(vk, MAPVK_VK_TO_VSC_EX) };
+    let scancode = (vsc & 0xFF) as u32;
     let mut lp = 1u32 | (scancode << 16);
+    if (vsc & 0xFF00) != 0 || is_extended_vk(vk) {
+        lp |= 1u32 << 24; // extended key
+    }
     if !down {
         lp |= 1u32 << 30; // previous key state
         lp |= 1u32 << 31; // transition state
     }
     lp as LPARAM
+}
+
+#[cfg(test)]
+fn key_scancode(vk: u32) -> (u8, bool) {
+    let vsc = unsafe { MapVirtualKeyW(vk, MAPVK_VK_TO_VSC_EX) };
+    (
+        (vsc & 0xFF) as u8,
+        (vsc & 0xFF00) != 0 || is_extended_vk(vk),
+    )
 }
 
 /// Post a key down/up to the client. wParam carries the virtual-key code and
@@ -381,7 +436,9 @@ pub fn post_key(hwnd: HWND, vk: UINT, down: bool) -> bool {
 
 /// Post a mouse button down/up at the centre of the client area.
 pub fn post_mouse_button(hwnd: HWND, right: bool, down: bool) -> bool {
-    let (x, y) = client_center(hwnd);
+    let Some((x, y)) = client_center(hwnd) else {
+        return false;
+    };
     let msg = match (right, down) {
         (false, true) => WM_LBUTTONDOWN,
         (false, false) => WM_LBUTTONUP,
@@ -445,14 +502,70 @@ pub fn set_cursor_pos(x: i32, y: i32) -> bool {
 
 /// Nudge the cursor by one pixel and back. `SetCursorPos` does not itself
 /// generate a WM_MOUSEMOVE, and the Luanti GUI needs one to update the
-/// inventory cursor position before the button event is delivered.
-pub fn nudge_cursor(x: i32, y: i32) {
+/// inventory cursor position before the button event is delivered. Falls back
+/// to a vertical nudge when the cursor is on the right screen edge.
+pub fn nudge_cursor(x: i32, y: i32) -> bool {
     unsafe {
-        SetCursorPos(x + 1, y);
-        SetCursorPos(x, y);
+        let nudged = if SetCursorPos(x + 1, y) != 0 {
+            true
+        } else {
+            SetCursorPos(x, y + 1) != 0
+        };
+        let restored = SetCursorPos(x, y) != 0;
+        nudged && restored
     }
 }
 
 pub fn install_ctrl_handler(handler: unsafe extern "system" fn(DWORD) -> BOOL) -> bool {
     unsafe { SetConsoleCtrlHandler(Some(handler), 1) != 0 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exe_name_matches_with_and_without_extension() {
+        assert!(exe_name_matches("luanti.exe", "luanti.exe"));
+        assert!(exe_name_matches("LUANTI.EXE", "luanti.exe"));
+        assert!(exe_name_matches("luanti.exe", "luanti"));
+        assert!(exe_name_matches("Luanti", "luanti"));
+        assert!(!exe_name_matches("luanti.exe", "luantiserver.exe"));
+        assert!(!exe_name_matches("luantiserver.exe", "luanti.exe"));
+        assert!(!exe_name_matches("luanti.exe", "C:\\Games\\luanti.exe"));
+        assert!(!exe_name_matches("anything.exe", ""));
+    }
+
+    #[test]
+    fn rect_area_handles_negative_dimensions() {
+        let r = RECT {
+            left: 10,
+            top: 10,
+            right: 5,
+            bottom: 20,
+        };
+        assert_eq!(r.width(), -5);
+        assert_eq!(r.area(), 0);
+    }
+
+    #[test]
+    fn extended_keys_set_bit_24_in_lparam() {
+        // VK_LEFT / VK_RIGHT are extended keys; W is not.
+        let (scan_left, extended) = key_scancode(0x25);
+        assert!(extended);
+        assert_ne!(scan_left, 0);
+        let down = key_lparam(0x25, true);
+        assert_ne!(down & (1 << 24), 0);
+        let up = key_lparam(0x25, false);
+        assert_ne!(up & (1 << 24), 0);
+        assert_ne!(up & (1 << 30), 0);
+        assert_ne!(up & (1 << 31), 0);
+
+        let (scan_w, extended_w) = key_scancode(0x57);
+        assert_eq!(scan_w, 0x11);
+        assert!(!extended_w);
+        let w_down = key_lparam(0x57, true);
+        assert_eq!(w_down & (1 << 24), 0);
+        assert_eq!((w_down >> 16) & 0xff, 0x11);
+    }
 }

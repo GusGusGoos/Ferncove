@@ -6,7 +6,7 @@
 use crate::auth::{valid_session_id, valid_stream_id};
 use crate::error::ApiError;
 use crate::protocol::*;
-use crate::server::{now_unix, parse_bearer, AppState, ObserveOutcome};
+use crate::server::{now_unix, parse_bearer, AppState, ObserveWireOutcome};
 use anyhow::{anyhow, bail, Context, Result};
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
@@ -17,7 +17,7 @@ use rustls::{ServerConfig as RustlsServerConfig, ServerConnection, StreamOwned};
 use serde::Serialize;
 use std::fs;
 use std::io::{self, Read, Write};
-use std::net::{SocketAddr, TcpListener};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -62,6 +62,9 @@ pub struct RelayServer {
     app: Arc<AppState>,
     shutdown: Arc<AtomicBool>,
     accept_thread: Option<JoinHandle<()>>,
+    /// Duplicate handle to the listener used only to wake a blocking `accept`
+    /// during shutdown.
+    listener_ctl: Option<TcpListener>,
 }
 
 impl RelayServer {
@@ -82,7 +85,7 @@ impl RelayServer {
         let app = Arc::new(AppState::open(cfg.state_dir.clone())?);
         let listener = TcpListener::bind(addr).with_context(|| format!("bind {addr}"))?;
         let local_addr = listener.local_addr().context("listener local_addr")?;
-        listener.set_nonblocking(true).context("set nonblocking")?;
+        let listener_ctl = listener.try_clone().context("clone listener handle")?;
 
         let shutdown = Arc::new(AtomicBool::new(false));
         let active = Arc::new(AtomicUsize::new(0));
@@ -107,6 +110,7 @@ impl RelayServer {
             app,
             shutdown,
             accept_thread: Some(accept_thread),
+            listener_ctl: Some(listener_ctl),
         })
     }
 
@@ -136,6 +140,14 @@ impl RelayServer {
 
     fn stop_inner(&mut self) {
         self.shutdown.store(true, Ordering::SeqCst);
+        if let Some(ctl) = self.listener_ctl.take() {
+            // Unblock a blocking accept(): switch the shared socket handle to
+            // nonblocking and make a best-effort loopback self-connection to
+            // wake the accept thread.  It sees `shutdown` and exits.
+            let _ = ctl.set_nonblocking(true);
+            let _ = TcpStream::connect_timeout(&wake_addr(self.addr), Duration::from_millis(200));
+            drop(ctl);
+        }
         if let Some(h) = self.accept_thread.take() {
             let _ = h.join();
         }
@@ -169,6 +181,17 @@ fn try_acquire(active: &AtomicUsize) -> bool {
     }
 }
 
+fn wake_addr(addr: SocketAddr) -> SocketAddr {
+    if addr.ip().is_unspecified() {
+        match addr {
+            SocketAddr::V4(_) => SocketAddr::from(([127, 0, 0, 1], addr.port())),
+            SocketAddr::V6(_) => SocketAddr::from(([0, 0, 0, 0, 0, 0, 0, 1], addr.port())),
+        }
+    } else {
+        addr
+    }
+}
+
 fn accept_loop(
     listener: TcpListener,
     app: Arc<AppState>,
@@ -177,13 +200,22 @@ fn accept_loop(
     shutdown: Arc<AtomicBool>,
     active: Arc<AtomicUsize>,
 ) {
+    // Blocking accept avoids the old 5 ms poll loop (and its accept latency).
+    // Shutdown wakes accept via `listener_ctl` in stop_inner.
     while !shutdown.load(Ordering::SeqCst) {
         match listener.accept() {
             Ok((tcp, _peer)) => {
+                if shutdown.load(Ordering::SeqCst) {
+                    break;
+                }
                 if !try_acquire(&active) {
                     drop(tcp);
                     continue;
                 }
+                // On Windows an accepted socket can inherit the listener's
+                // nonblocking mode; force blocking mode so the first read waits
+                // for the request instead of returning spurious 408/close.
+                let _ = tcp.set_nonblocking(false);
                 let _ = tcp.set_nodelay(true);
                 let _ = tcp.set_read_timeout(Some(IO_TIMEOUT));
                 let _ = tcp.set_write_timeout(Some(IO_TIMEOUT));
@@ -191,10 +223,13 @@ fn accept_loop(
                 let conn_log = log.clone();
                 let conn_active = active.clone();
                 let conn_tls = tls_config.clone();
+                // Construct the guard before spawning so a failed spawn drops
+                // it and restores the active-connection count.
+                let guard = ActiveGuard(conn_active);
                 let spawned = thread::Builder::new()
                     .name("relay-conn".into())
                     .spawn(move || {
-                        let _guard = ActiveGuard(conn_active);
+                        let _guard = guard;
                         if let Some(cfg) = conn_tls {
                             match ServerConnection::new(cfg) {
                                 Ok(conn) => {
@@ -212,9 +247,6 @@ fn accept_loop(
                     // The closure (and its ActiveGuard) was dropped by the
                     // failed spawn, so the active count is already restored.
                 }
-            }
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                thread::sleep(Duration::from_millis(5));
             }
             Err(_) => {
                 if shutdown.load(Ordering::SeqCst) {
@@ -385,12 +417,22 @@ fn perr(status: u16, code: &'static str, method: Option<&str>, sendable: bool) -
     }
 }
 
+fn is_single_value_header(name: &str) -> bool {
+    name.eq_ignore_ascii_case("host")
+        || name.eq_ignore_ascii_case("content-length")
+        || name.eq_ignore_ascii_case("authorization")
+        || name.eq_ignore_ascii_case("transfer-encoding")
+        || name.eq_ignore_ascii_case("expect")
+}
+
 fn read_request<S: Read + Write>(stream: &mut S) -> std::result::Result<Request, ParseErr> {
     let mut buf: Vec<u8> = Vec::new();
     let mut tmp = [0u8; 4096];
     let header_end;
+    let mut search_from = 0usize;
     loop {
-        if let Some(pos) = find_subslice(&buf, b"\r\n\r\n") {
+        if let Some(rel) = find_subslice(&buf[search_from..], b"\r\n\r\n") {
+            let pos = search_from + rel;
             if pos > MAX_HEADER_BYTES {
                 return Err(perr(431, "headers_too_large", None, true));
             }
@@ -400,6 +442,7 @@ fn read_request<S: Read + Write>(stream: &mut S) -> std::result::Result<Request,
         if buf.len() > MAX_HEADER_BYTES {
             return Err(perr(431, "headers_too_large", None, true));
         }
+        let old_len = buf.len();
         match stream.read(&mut tmp) {
             Ok(0) => {
                 if buf.is_empty() {
@@ -414,6 +457,7 @@ fn read_request<S: Read + Write>(stream: &mut S) -> std::result::Result<Request,
             }
             Err(_) => return Err(perr(400, "read_error", None, false)),
         }
+        search_from = old_len.saturating_sub(3);
     }
 
     let block = match std::str::from_utf8(&buf[..header_end]) {
@@ -425,18 +469,17 @@ fn read_request<S: Read + Write>(stream: &mut S) -> std::result::Result<Request,
     if req_line.len() > MAX_REQUEST_TARGET + 32 {
         return Err(perr(400, "bad_request_line", None, true));
     }
-    let parts: Vec<&str> = req_line.split(' ').collect();
-    if parts.len() != 3 {
-        return Err(perr(400, "bad_request_line", None, true));
-    }
-    let method = parts[0];
+    let mut parts = req_line.split(' ');
+    let (method, target, version) = match (parts.next(), parts.next(), parts.next(), parts.next()) {
+        (Some(m), Some(t), Some(v), None) => (m, t, v),
+        _ => return Err(perr(400, "bad_request_line", None, true)),
+    };
     if method.is_empty()
         || method.len() > 16
         || !method.bytes().all(|b| b.is_ascii_uppercase())
     {
         return Err(perr(400, "bad_request_line", None, true));
     }
-    let target = parts[1];
     if target.len() > MAX_REQUEST_TARGET
         || !target.starts_with('/')
         || !target.bytes().all(|b| (0x21..=0x7e).contains(&b))
@@ -444,7 +487,7 @@ fn read_request<S: Read + Write>(stream: &mut S) -> std::result::Result<Request,
     {
         return Err(perr(400, "bad_request_line", Some(method), true));
     }
-    if parts[2] != "HTTP/1.1" {
+    if version != "HTTP/1.1" {
         return Err(perr(400, "unsupported_http_version", Some(method), true));
     }
     if method != "GET" && method != "POST" {
@@ -472,11 +515,8 @@ fn read_request<S: Read + Write>(stream: &mut S) -> std::result::Result<Request,
         {
             return Err(perr(400, "bad_header", Some(method), true));
         }
-        if headers.iter().any(|(k, _)| k.eq_ignore_ascii_case(name))
-            && matches!(
-                name.to_ascii_lowercase().as_str(),
-                "host" | "content-length" | "authorization" | "transfer-encoding" | "expect"
-            )
+        if is_single_value_header(name)
+            && headers.iter().any(|(k, _)| k.eq_ignore_ascii_case(name))
         {
             return Err(perr(400, "duplicate_header", Some(method), true));
         }
@@ -512,6 +552,22 @@ fn read_request<S: Read + Write>(stream: &mut S) -> std::result::Result<Request,
             };
             if n > MAX_BODY_BYTES as u64 {
                 if method == "POST" {
+                    // For moderately oversized bodies, drain what the client is
+                    // already sending before replying. Closing a socket with
+                    // unread request bytes makes Windows send RST, which can
+                    // hide the 413 from HTTP clients; huge announcements are
+                    // rejected immediately without draining.
+                    if n <= (MAX_BODY_BYTES as u64).saturating_mul(2) {
+                        let already = buf.len().saturating_sub(header_end + 4);
+                        let mut remaining = (n as usize).saturating_sub(already);
+                        while remaining > 0 {
+                            let want = remaining.min(tmp.len());
+                            match stream.read(&mut tmp[..want]) {
+                                Ok(0) | Err(_) => break,
+                                Ok(k) => remaining -= k,
+                            }
+                        }
+                    }
                     return Err(perr(413, "body_too_large", Some(method), true));
                 }
                 return Err(perr(400, "body_not_allowed", Some(method), true));
@@ -544,11 +600,11 @@ fn read_request<S: Read + Write>(stream: &mut S) -> std::result::Result<Request,
         }
     }
 
-    let mut body = buf[header_end + 4..].to_vec();
-    if body.len() > cl {
-        body.truncate(cl);
-    }
-    let mut remaining = cl - body.len();
+    let leftover = buf.len().saturating_sub(header_end + 4);
+    let take = leftover.min(cl);
+    let mut body = Vec::with_capacity(cl);
+    body.extend_from_slice(&buf[header_end + 4..header_end + 4 + take]);
+    let mut remaining = cl - take;
     while remaining > 0 {
         let want = remaining.min(tmp.len());
         match stream.read(&mut tmp[..want]) {
@@ -603,7 +659,13 @@ impl Response {
     }
 
     fn error(status: u16, code: &'static str) -> Self {
-        Self::json(status, &serde_json::json!({"ok": false, "error": code}))
+        // All error codes are static alphanumeric/underscore identifiers; build
+        // the small JSON body without allocating a Value map.
+        let mut body = Vec::with_capacity(28 + code.len());
+        body.extend_from_slice(br#"{"ok":false,"error":""#);
+        body.extend_from_slice(code.as_bytes());
+        body.extend_from_slice(br#""}"#);
+        Self::bytes(status, "application/json", body)
     }
 
     fn with_header(mut self, name: &'static str, value: &str) -> Self {
@@ -634,18 +696,37 @@ fn reason_phrase(status: u16) -> &'static str {
 }
 
 fn write_response<S: Write>(stream: &mut S, resp: &Response) -> io::Result<()> {
-    let mut head = format!("HTTP/1.1 {} {}\r\n", resp.status, reason_phrase(resp.status));
-    head.push_str("Connection: close\r\n");
-    head.push_str("Cache-Control: no-store\r\n");
+    let mut head = String::with_capacity(160);
+    {
+        use std::fmt::Write as _;
+        let _ = write!(
+            head,
+            "HTTP/1.1 {} {}\r\nConnection: close\r\nCache-Control: no-store\r\n",
+            resp.status,
+            reason_phrase(resp.status)
+        );
+    }
     for (k, v) in &resp.headers {
         head.push_str(k);
         head.push_str(": ");
         head.push_str(v);
         head.push_str("\r\n");
     }
-    head.push_str(&format!("Content-Length: {}\r\n\r\n", resp.body.len()));
-    stream.write_all(head.as_bytes())?;
-    stream.write_all(&resp.body)?;
+    {
+        use std::fmt::Write as _;
+        let _ = write!(head, "Content-Length: {}\r\n\r\n", resp.body.len());
+    }
+    // Small responses fit in one write/TLS record; large batches are streamed
+    // as head then body to avoid copying the payload.
+    if resp.body.len() <= 8192 {
+        let mut out = Vec::with_capacity(head.len() + resp.body.len());
+        out.extend_from_slice(head.as_bytes());
+        out.extend_from_slice(&resp.body);
+        stream.write_all(&out)?;
+    } else {
+        stream.write_all(head.as_bytes())?;
+        stream.write_all(&resp.body)?;
+    }
     stream.flush()
 }
 
@@ -767,7 +848,15 @@ fn handle_join(req: &Request, app: &AppState) -> Response {
     }
 }
 
-fn route(req: &Request, app: &AppState) -> (Response, Option<String>) {
+#[derive(Serialize)]
+struct HealthResponse {
+    ok: bool,
+    v: u32,
+    service: &'static str,
+    now: u64,
+}
+
+fn route(req: &mut Request, app: &AppState) -> (Response, Option<String>) {
     let (path, query) = match req.target.split_once('?') {
         Some((p, q)) => (p, q),
         None => (req.target.as_str(), ""),
@@ -779,12 +868,12 @@ fn route(req: &Request, app: &AppState) -> (Response, Option<String>) {
         return (
             Response::json(
                 200,
-                &serde_json::json!({
-                    "ok": true,
-                    "v": PROTOCOL_VERSION,
-                    "service": "ferncove-relay",
-                    "now": now_unix(),
-                }),
+                &HealthResponse {
+                    ok: true,
+                    v: PROTOCOL_VERSION,
+                    service: "ferncove-relay",
+                    now: now_unix(),
+                },
             ),
             None,
         );
@@ -809,10 +898,12 @@ fn route(req: &Request, app: &AppState) -> (Response, Option<String>) {
                 if req.method != "POST" {
                     return (method_not_allowed(), log_id);
                 }
-                let Some(token) = bearer(req) else {
-                    return (api_error_response(ApiError::Unauthorized), log_id);
+                let token = match bearer(req) {
+                    Some(t) => t.to_string(),
+                    None => return (api_error_response(ApiError::Unauthorized), log_id),
                 };
-                let resp = match app.accept_batch(id, token, &req.body) {
+                let body = std::mem::take(&mut req.body);
+                let resp = match app.accept_batch_owned(id, &token, body) {
                     Ok(ack) => Response::json(200, &ack),
                     Err(e) => api_error_response(e),
                 };
@@ -829,36 +920,33 @@ fn route(req: &Request, app: &AppState) -> (Response, Option<String>) {
                     Ok(p) => p,
                     Err(e) => return (api_error_response(e), log_id),
                 };
-                let resp = match app.observe(
+                let resp = match app.observe_wire(
                     id,
                     token,
                     params.after,
                     params.session.as_deref(),
                     params.wait_ms,
                 ) {
-                    Ok(ObserveOutcome::Batch {
-                        envelope_json,
+                    Ok(ObserveWireOutcome::Batch {
+                        wire_deflate,
                         gap,
                         session_changed,
-                    }) => match compress_retained_envelope(&envelope_json) {
-                        Ok(body) => {
-                            let mut r = Response::bytes(
-                                200,
-                                "application/vnd.ferncove.envelope+json",
-                                body,
-                            )
-                            .with_header("X-Ferncove-Encoding", "deflate");
-                            if let Some(g) = gap {
-                                r = r.with_header("X-Ferncove-Gap", &g.to_string());
-                            }
-                            if session_changed {
-                                r = r.with_header("X-Ferncove-Session-Changed", "1");
-                            }
-                            r
+                    }) => {
+                        let mut r = Response::bytes(
+                            200,
+                            "application/vnd.ferncove.envelope+json",
+                            wire_deflate,
+                        )
+                        .with_header("X-Ferncove-Encoding", "deflate");
+                        if let Some(g) = gap {
+                            r = r.with_header("X-Ferncove-Gap", &g.to_string());
                         }
-                        Err(_) => Response::error(500, "internal"),
-                    },
-                    Ok(ObserveOutcome::Heartbeat(hb)) => match serde_json::to_vec(&hb) {
+                        if session_changed {
+                            r = r.with_header("X-Ferncove-Session-Changed", "1");
+                        }
+                        r
+                    }
+                    Ok(ObserveWireOutcome::Heartbeat(hb)) => match serde_json::to_vec(&hb) {
                         Ok(body) => Response::bytes(200, "application/json", body),
                         Err(_) => Response::error(500, "internal"),
                     },
@@ -897,7 +985,7 @@ fn log_line(
 
 fn serve_http<S: Read + Write>(stream: &mut S, app: &AppState, log: &LogSink) {
     let started = Instant::now();
-    let req = match read_request(stream) {
+    let mut req = match read_request(stream) {
         Ok(r) => r,
         Err(e) => {
             if e.sendable {
@@ -915,7 +1003,7 @@ fn serve_http<S: Read + Write>(stream: &mut S, app: &AppState, log: &LogSink) {
             return;
         }
     };
-    let (resp, stream_id) = route(&req, app);
+    let (resp, stream_id) = route(&mut req, app);
     let _ = write_response(stream, &resp);
     log_line(
         log,

@@ -9,6 +9,14 @@ permissions:
   contents: read
 
 jobs:
+  hygiene:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check repository hygiene and PowerShell syntax
+        shell: pwsh
+        run: .\scripts\check-repo-hygiene.ps1
+
   test:
     name: ${{ matrix.app }}
     runs-on: windows-latest

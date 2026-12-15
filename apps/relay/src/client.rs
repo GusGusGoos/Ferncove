@@ -90,7 +90,7 @@ fn error_code_from_body(body: &[u8]) -> Option<String> {
 }
 
 fn read_capped<R: Read>(r: &mut R, max: usize) -> std::result::Result<Vec<u8>, String> {
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(max.min(4096));
     let mut limited = r.by_ref().take((max as u64) + 1);
     limited
         .read_to_end(&mut out)
@@ -103,6 +103,7 @@ fn read_capped<R: Read>(r: &mut R, max: usize) -> std::result::Result<Vec<u8>, S
 
 fn client_agent(wait_ms: u64) -> ureq::Agent {
     ureq::AgentBuilder::new()
+        .redirects(0)
         .timeout_connect(Duration::from_secs(5))
         .timeout_write(Duration::from_secs(5))
         .timeout_read(Duration::from_millis(wait_ms.saturating_add(5_000)))
@@ -270,6 +271,12 @@ impl Observer {
         if cfg.wait_ms > MAX_WAIT_MS {
             bail!("--wait-ms must be <= {MAX_WAIT_MS}");
         }
+        if cfg.stale_ms == 0 {
+            bail!("--stale-ms must be > 0");
+        }
+        if !cfg.once && cfg.wait_ms == 0 {
+            bail!("--wait-ms must be > 0 unless --once is used");
+        }
         let agent = client_agent(cfg.wait_ms);
         Ok(Self {
             cfg,
@@ -362,9 +369,11 @@ impl Observer {
         _session_changed_header: bool,
     ) -> std::result::Result<bool, String> {
         // Validate envelope structure and EVERY snapshot before touching the
-        // mirror or cursors.
-        let env = decode_and_validate_envelope(json, &self.cfg.stream_id)
-            .map_err(|e| format!("invalid_envelope: {}", e.0))?;
+        // mirror or cursors.  The latest snapshot's player/tick come from the
+        // same parse (no second JSON parse of the mirrored raw bytes).
+        let (env, player, tick) =
+            decode_and_validate_envelope_with_meta(json, &self.cfg.stream_id)
+                .map_err(|e| format!("invalid_envelope: {}", e.0))?;
         let session_is_new = self.session.as_deref() != Some(env.session_id.as_str());
         if session_is_new {
             self.session = Some(env.session_id.clone());
@@ -383,14 +392,6 @@ impl Observer {
         }
         let latest = env.snapshots.last().ok_or_else(|| "invalid_envelope".to_string())?;
         let raw = latest.obs.get();
-        let value: Value =
-            serde_json::from_str(raw).map_err(|_| "invalid_obs: invalid_json".to_string())?;
-        let player = value
-            .get("player_name")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-        let tick = value.get("tick").and_then(Value::as_u64).unwrap_or(0);
         // Preserve the raw observation JSON bytes verbatim; no relay metadata.
         atomic_write(&self.cfg.state_out, raw.as_bytes())
             .map_err(|e| format!("state write failed: {e}"))?;
@@ -483,8 +484,15 @@ impl Observer {
                     gap,
                     session_changed,
                 }) => match self.process_batch(&json, gap, session_changed) {
-                    Ok(_) => {
+                    Ok(true) => {
                         backoff_ms = 200;
+                    }
+                    Ok(false) => {
+                        // No-progress response (e.g. a cursor edge case): add a
+                        // small interruptible pause instead of hot-looping.
+                        if sleep_interruptible(50, stop) {
+                            break;
+                        }
                     }
                     Err(e) => {
                         self.log(&format!("invalid_data: {e}"));
@@ -619,5 +627,33 @@ mod tests {
         assert!(normalize_relay_url("https://user:pw@relay.example").is_err());
         assert!(normalize_relay_url("https://relay.example/path").is_err());
         assert!(normalize_relay_url("ftp://relay.example").is_err());
+    }
+
+    #[test]
+    fn observer_config_rejects_zero_stale_and_continuous_zero_wait() {
+        let cfg = |wait_ms: u64, stale_ms: u64, once: bool| ObserverConfig {
+            relay: "http://127.0.0.1:8787".into(),
+            stream_id: crate::auth::random_stream_id().unwrap(),
+            subscribe_token: format!("mgs_{}", "a".repeat(43)),
+            state_out: PathBuf::from("unused-state.json"),
+            wait_ms,
+            stale_ms,
+            once,
+        };
+
+        let err = Observer::new(cfg(1000, 0, false)).err().unwrap();
+        assert!(format!("{err:#}").contains("--stale-ms must be > 0"));
+
+        let err = Observer::new(cfg(0, 1000, false)).err().unwrap();
+        assert!(format!("{err:#}").contains("--wait-ms must be > 0 unless --once is used"));
+
+        let err = Observer::new(cfg(MAX_WAIT_MS + 1, 1000, false))
+            .err()
+            .unwrap();
+        assert!(format!("{err:#}").contains("--wait-ms must be <="));
+
+        // `--once --wait-ms 0` is a valid single immediate poll.
+        assert!(Observer::new(cfg(0, 1000, true)).is_ok());
+        assert!(Observer::new(cfg(250, 1000, false)).is_ok());
     }
 }

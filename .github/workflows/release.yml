@@ -18,23 +18,35 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - name: Validate release version
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RELEASE_VERSION -notmatch '^[0-9A-Za-z][0-9A-Za-z._-]*$') {
+            throw "invalid release version '$env:RELEASE_VERSION' (use letters, digits, dot, dash or underscore)"
+          }
+      - name: Check repository hygiene
+        shell: pwsh
+        run: .\scripts\check-repo-hygiene.ps1
       - name: Build non-GPU apps
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          foreach ($app in 'reviewer','player','relay') {
-            Write-Host "== building $app =="
-            Push-Location "apps/$app"
-            try {
-              cargo build --release
-              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            } finally { Pop-Location }
-          }
+          $apps = @('reviewer', 'player', 'relay')
+          & .\scripts\build-release.ps1 -Apps $apps
+          if (-not $?) { exit 1 }
       - name: Package non-GPU apps
         shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
         run: |
           $ErrorActionPreference = 'Stop'
-          .\scripts\release.ps1 -Release "${{ inputs.version }}" -SkipRecorder
+          if ($env:RELEASE_VERSION -notmatch '^[0-9A-Za-z][0-9A-Za-z._-]*$') {
+            throw "invalid release version '$env:RELEASE_VERSION'"
+          }
+          & pwsh -NoProfile -File .\scripts\release.ps1 -Release $env:RELEASE_VERSION -SkipRecorder
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
@@ -46,17 +58,26 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ inputs.version }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $tag = "v${{ inputs.version }}"
-          $files = @(Get-ChildItem -LiteralPath release -File -Filter '*.zip' | ForEach-Object { $_.FullName })
-          $files += (Join-Path (Get-Location) 'release/SHA256SUMS.txt')
+          if ($env:RELEASE_VERSION -notmatch '^[0-9A-Za-z][0-9A-Za-z._-]*$') {
+            throw "invalid release version '$env:RELEASE_VERSION'"
+          }
+          $version = $env:RELEASE_VERSION
+          $tag = "v$version"
+          $files = @(Get-ChildItem -LiteralPath release -File -Filter '*.zip' | Sort-Object Name | ForEach-Object { $_.FullName })
+          $sums = Join-Path (Get-Location) 'release/SHA256SUMS.txt'
+          if (-not (Test-Path -LiteralPath $sums -PathType Leaf)) { throw 'release/SHA256SUMS.txt missing' }
+          $files += $sums
+          if ($files.Count -le 1) { throw 'no release ZIPs found' }
           $notes = @"
-          Ferncove ${{ inputs.version }} Windows x64 release.
+          Ferncove $version Windows x64 release.
 
-          This draft was built by CI with the non-GPU apps: Ferncove Review,
-          Ferncove Player and Ferncove Relay. Attach the locally built
-          Ferncove-Recorder zip (pinned Luanti/Mineclonia), then update
-          SHA256SUMS.txt and publish.
+          This draft was built by CI with the non-GPU apps in this repository:
+          Ferncove Review, Ferncove Player and Ferncove Relay. Attach the locally
+          built Ferncove-Recorder-$version.zip (pinned Luanti/Mineclonia plus the
+          validator at tools\ferncove.exe), update SHA256SUMS.txt and publish.
           "@
-          gh release create $tag @files --draft --title "Ferncove ${{ inputs.version }}" --notes $notes
+          gh release create $tag @files --draft --title "Ferncove $version" --notes $notes
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

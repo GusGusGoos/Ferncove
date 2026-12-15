@@ -6,7 +6,7 @@
 
 use std::fmt;
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -24,13 +24,19 @@ pub enum Ui {
 
 impl Ui {
     pub fn parse(text: &str) -> Option<Self> {
-        match text.to_ascii_lowercase().as_str() {
-            "none" => Some(Self::None),
-            "inventory" => Some(Self::Inventory),
-            "craft" | "crafting" | "crafting_table" | "table" => Some(Self::Craft),
-            "chest" => Some(Self::Chest),
-            "furnace" => Some(Self::Furnace),
-            _ => None,
+        let eq = |want: &str| text.eq_ignore_ascii_case(want);
+        if eq("none") {
+            Some(Self::None)
+        } else if eq("inventory") {
+            Some(Self::Inventory)
+        } else if eq("craft") || eq("crafting") || eq("crafting_table") || eq("table") {
+            Some(Self::Craft)
+        } else if eq("chest") {
+            Some(Self::Chest)
+        } else if eq("furnace") {
+            Some(Self::Furnace)
+        } else {
+            None
         }
     }
 
@@ -337,6 +343,37 @@ pub struct Snapshot {
     pub parse_errors: usize,
 }
 
+fn trim_line_bytes(mut b: &[u8]) -> &[u8] {
+    const BOM: &[u8] = &[0xEF, 0xBB, 0xBF];
+    loop {
+        if let Some((&c, rest)) = b.split_first() {
+            if c.is_ascii_whitespace() {
+                b = rest;
+                continue;
+            }
+        }
+        if b.starts_with(BOM) {
+            b = &b[BOM.len()..];
+            continue;
+        }
+        break;
+    }
+    loop {
+        if let Some((&c, rest)) = b.split_last() {
+            if c.is_ascii_whitespace() {
+                b = rest;
+                continue;
+            }
+        }
+        if b.ends_with(BOM) {
+            b = &b[..b.len() - BOM.len()];
+            continue;
+        }
+        break;
+    }
+    b
+}
+
 /// Parse the last valid line of a byte buffer. Returns the action, the FNV-1a
 /// hash of the line that produced it, and the number of non-empty lines that
 /// failed to parse.
@@ -345,13 +382,23 @@ pub fn parse_latest(bytes: &[u8]) -> (Option<Action>, Option<u64>, usize) {
     let mut hash = None;
     let mut errors = 0usize;
     for raw in bytes.split(|&b| b == b'\n') {
-        let text = String::from_utf8_lossy(raw);
-        let text = text
-            .trim_matches(|c: char| c == '\r' || c == '\u{feff}' || c.is_whitespace());
+        let trimmed = trim_line_bytes(raw);
+        if trimmed.is_empty() {
+            continue;
+        }
+        let lossy;
+        let valid = match std::str::from_utf8(trimmed) {
+            Ok(s) => s,
+            Err(_) => {
+                lossy = String::from_utf8_lossy(trimmed);
+                lossy.as_ref()
+            }
+        };
+        let text = valid.trim_matches(|c: char| c == '\u{feff}' || c.is_whitespace());
         if text.is_empty() {
             continue;
         }
-        match parse_action_line(text) {
+        match parse_action_text(text) {
             Ok(a) => {
                 action = Some(a);
                 hash = Some(fnv1a(text.as_bytes()));
@@ -362,18 +409,44 @@ pub fn parse_latest(bytes: &[u8]) -> (Option<Action>, Option<u64>, usize) {
     (action, hash, errors)
 }
 
+/// Reusable snapshot reader. Reuses its byte buffer across polls so the hot
+/// loop does not allocate a fresh `Vec` for every action-file read.
+#[derive(Debug, Default)]
+pub struct SnapshotReader {
+    buf: Vec<u8>,
+}
+
+impl SnapshotReader {
+    pub fn new() -> Self {
+        Self {
+            buf: Vec::with_capacity(4096),
+        }
+    }
+
+    pub fn read(&mut self, path: &Path) -> io::Result<Snapshot> {
+        let mut file = fs::File::open(path)?;
+        let meta = file.metadata()?;
+        let mtime = meta.modified().ok();
+        self.buf.clear();
+        let len = meta.len();
+        if len > 0 && len <= usize::MAX as u64 {
+            self.buf.reserve(len as usize);
+        }
+        file.read_to_end(&mut self.buf)?;
+        let (action, line_hash, parse_errors) = parse_latest(&self.buf);
+        Ok(Snapshot {
+            action,
+            line_hash,
+            mtime,
+            file_hash: fnv1a(&self.buf),
+            parse_errors,
+        })
+    }
+}
+
+#[cfg(test)]
 pub fn read_snapshot(path: &Path) -> io::Result<Snapshot> {
-    let meta = fs::metadata(path)?;
-    let mtime = meta.modified().ok();
-    let bytes = fs::read(path)?;
-    let (action, line_hash, parse_errors) = parse_latest(&bytes);
-    Ok(Snapshot {
-        action,
-        line_hash,
-        mtime,
-        file_hash: fnv1a(&bytes),
-        parse_errors,
-    })
+    SnapshotReader::new().read(path)
 }
 
 pub fn fnv1a(bytes: &[u8]) -> u64 {
@@ -385,6 +458,7 @@ pub fn fnv1a(bytes: &[u8]) -> u64 {
     h
 }
 
+#[cfg(test)]
 pub fn parse_action_line(line: &str) -> Result<Action, String> {
     let text = line
         .trim_start_matches('\u{feff}')
@@ -392,6 +466,10 @@ pub fn parse_action_line(line: &str) -> Result<Action, String> {
     if text.is_empty() {
         return Err("empty line".into());
     }
+    parse_action_text(text)
+}
+
+fn parse_action_text(text: &str) -> Result<Action, String> {
     let mut p = JsonParser::new(text.as_bytes());
     p.skip_ws();
     p.expect(b'{')?;
@@ -428,7 +506,7 @@ pub fn parse_action_line(line: &str) -> Result<Action, String> {
             "slot" => {
                 let n = p.parse_value()?.as_i64("slot")?;
                 if !(0..=9).contains(&n) {
-                    return Err(format!("slot out of range 1..9 (got {n})"));
+                    return Err(format!("slot out of range 0..9 (got {n})"));
                 }
                 action.slot = n as u8;
             }
@@ -465,9 +543,9 @@ pub fn parse_action_line(line: &str) -> Result<Action, String> {
             "recipe" => action.recipe = parse_index(p.parse_value()?, "recipe")?,
             "take" => action.take = p.parse_value()?.as_bool("take")?,
             _ => {
-                // Parse and discard so an unknown field cannot desynchronise
-                // the scanner.
-                p.parse_value()?;
+                // Skip any JSON value (including nested objects/arrays) so an
+                // unknown extension field cannot desynchronise the scanner.
+                p.skip_value(0)?;
             }
         }
 
@@ -579,12 +657,6 @@ fn list_slot(ui: Ui, lx: f32, ly: f32, col: usize, row: usize) -> (i32, i32) {
         px + (col as f32 * SLOT_PITCH) as i32 + IMGSIZE / 2,
         py + (row as f32 * SLOT_PITCH) as i32 + IMGSIZE / 2,
     )
-}
-
-/// Centre of a real-coordinate 1x1 element.
-fn real_center(ui: Ui, fx: f32, fy: f32) -> (i32, i32) {
-    let (px, py) = real_pos(ui, fx, fy);
-    (px + IMGSIZE / 2, py + IMGSIZE / 2)
 }
 
 /// Centre of a real-coordinate image_button of `w,h` formspec units.
@@ -742,12 +814,14 @@ pub fn recipe_cell_center(index: u8) -> Option<(i32, i32)> {
 }
 
 /// Sanity check used by tests: every addressable UI centre is on-screen.
+#[cfg(test)]
 pub fn all_centers(ui: Ui) -> Vec<(u8, i32, i32)> {
     (1..=ui.slot_count())
         .filter_map(|i| slot_center(ui, i).map(|(x, y)| (i, x, y)))
         .collect()
 }
 
+#[cfg(test)]
 pub fn screen_bounds() -> (i32, i32) {
     (SCREEN_W, SCREEN_H)
 }
@@ -776,7 +850,13 @@ impl Value {
 
     fn as_f32(&self, field: &str) -> Result<f32, String> {
         match self {
-            Value::Number(n) => Ok(*n as f32),
+            Value::Number(n) => {
+                let f = *n as f32;
+                if !f.is_finite() {
+                    return Err(format!("{field}: number out of range"));
+                }
+                Ok(f)
+            }
             Value::Bool(b) => Ok(if *b { 1.0 } else { 0.0 }),
             _ => Err(format!("{field}: expected number")),
         }
@@ -891,13 +971,28 @@ impl<'a> JsonParser<'a> {
                     }
                 }
                 0x00..=0x1f => return Err("control character in string".into()),
+                b if b < 0x80 => {
+                    out.push(b as char);
+                    self.pos += 1;
+                }
                 _ => {
-                    // The input is a &str, so copy one UTF-8 character.
-                    let rest = std::str::from_utf8(&self.bytes[self.pos..])
-                        .map_err(|_| "invalid utf-8".to_string())?;
-                    let ch = rest.chars().next().unwrap();
-                    out.push(ch);
-                    self.pos += ch.len_utf8();
+                    // The input is a &str, so one UTF-8 character is always
+                    // valid; decode only its bytes instead of revalidating the
+                    // entire remaining suffix on every character.
+                    let len = match b {
+                        0xC0..=0xDF => 2,
+                        0xE0..=0xEF => 3,
+                        0xF0..=0xF7 => 4,
+                        _ => return Err("invalid utf-8".into()),
+                    };
+                    let end = self.pos + len;
+                    let s = self
+                        .bytes
+                        .get(self.pos..end)
+                        .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                        .ok_or_else(|| "invalid utf-8".to_string())?;
+                    out.push_str(s);
+                    self.pos = end;
                 }
             }
         }
@@ -954,6 +1049,103 @@ impl<'a> JsonParser<'a> {
                 "expected literal '{}'",
                 String::from_utf8_lossy(lit)
             ))
+        }
+    }
+
+    /// Skip a string without allocating. Used for unknown fields and nested
+    /// extension values that the injector does not interpret.
+    fn skip_string(&mut self) -> Result<(), String> {
+        self.expect(b'"')?;
+        loop {
+            let b = self
+                .peek()
+                .ok_or_else(|| "unterminated string".to_string())?;
+            match b {
+                b'"' => {
+                    self.pos += 1;
+                    return Ok(());
+                }
+                b'\\' => {
+                    self.pos += 1;
+                    let esc = self
+                        .peek()
+                        .ok_or_else(|| "unterminated escape".to_string())?;
+                    self.pos += 1;
+                    match esc {
+                        b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => {}
+                        b'u' => {
+                            self.parse_hex4()?;
+                        }
+                        _ => return Err(format!("unsupported escape \\{}", esc as char)),
+                    }
+                }
+                0x00..=0x1f => return Err("control character in string".into()),
+                _ => self.pos += 1,
+            }
+        }
+    }
+
+    /// Skip one complete JSON value, including nested objects and arrays.
+    fn skip_value(&mut self, depth: u8) -> Result<(), String> {
+        if depth > 32 {
+            return Err("nested value too deeply nested".into());
+        }
+        self.skip_ws();
+        match self.peek() {
+            Some(b'"') => self.skip_string(),
+            Some(b't') => self.expect_literal(b"true"),
+            Some(b'f') => self.expect_literal(b"false"),
+            Some(b'n') => self.expect_literal(b"null"),
+            Some(b'-') | Some(b'0'..=b'9') => {
+                self.parse_number()?;
+                Ok(())
+            }
+            Some(b'[') => {
+                self.pos += 1;
+                self.skip_ws();
+                if self.peek() == Some(b']') {
+                    self.pos += 1;
+                    return Ok(());
+                }
+                loop {
+                    self.skip_value(depth + 1)?;
+                    self.skip_ws();
+                    match self.peek() {
+                        Some(b',') => self.pos += 1,
+                        Some(b']') => {
+                            self.pos += 1;
+                            return Ok(());
+                        }
+                        _ => return Err("expected ',' or ']'".into()),
+                    }
+                }
+            }
+            Some(b'{') => {
+                self.pos += 1;
+                self.skip_ws();
+                if self.peek() == Some(b'}') {
+                    self.pos += 1;
+                    return Ok(());
+                }
+                loop {
+                    self.skip_ws();
+                    self.skip_string()?;
+                    self.skip_ws();
+                    self.expect(b':')?;
+                    self.skip_value(depth + 1)?;
+                    self.skip_ws();
+                    match self.peek() {
+                        Some(b',') => self.pos += 1,
+                        Some(b'}') => {
+                            self.pos += 1;
+                            return Ok(());
+                        }
+                        _ => return Err("expected ',' or '}'".into()),
+                    }
+                }
+            }
+            Some(b) => Err(format!("unexpected byte '{}'", b as char)),
+            None => Err("unexpected end of line".into()),
         }
     }
 
@@ -1255,17 +1447,173 @@ mod tests {
         assert_eq!(m.vk(Key::Sprint), 0x45);
     }
 
+    fn temp_action_path(tag: &str) -> std::path::PathBuf {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let nanos = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        std::env::temp_dir().join(format!(
+            "ferncove_player_test_{}_{}_{}_{}.jsonl",
+            std::process::id(),
+            tag,
+            nanos,
+            n
+        ))
+    }
+
     #[test]
     fn read_snapshot_from_temp_file() {
-        let path = std::env::temp_dir().join(format!(
-            "ferncove_player_test_{}_{}.jsonl",
-            std::process::id(),
-            Instant::now().elapsed().as_nanos()
-        ));
+        let path = temp_action_path("snapshot");
         std::fs::write(&path, format!("{EXAMPLE}\n")).unwrap();
         let snap = read_snapshot(&path).unwrap();
         assert_eq!(snap.action.unwrap().seq, 12);
         assert_eq!(snap.parse_errors, 0);
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn snapshot_reader_reuses_buffer_and_sees_updates() {
+        let path = temp_action_path("reader");
+        std::fs::write(&path, format!("{EXAMPLE}\n")).unwrap();
+        let mut reader = SnapshotReader::new();
+        let first = reader.read(&path).unwrap();
+        assert_eq!(first.action.unwrap().seq, 12);
+        std::fs::write(&path, "{\"seq\":13,\"forward\":0.5}\n").unwrap();
+        let second = reader.read(&path).unwrap();
+        let a = second.action.unwrap();
+        assert_eq!(a.seq, 13);
+        assert_eq!(a.forward, 0.5);
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn unknown_nested_fields_are_ignored() {
+        let line = r#"{"seq":4,"meta":{"a":[1,2,{"b":"x"}],"ok":true,"nil":null},"tags":["a","b"],"forward":1}"#;
+        let a = parse_action_line(line).unwrap();
+        assert_eq!(a.seq, 4);
+        assert_eq!(a.forward, 1.0);
+        assert!(parse_action_line(r#"{"meta":[1,2}"#).is_err());
+        assert!(parse_action_line(r#"{"meta":{"a":1,}}"#).is_err());
+        assert!(parse_action_line(r#"{"meta":"bad\q"}"#).is_err());
+        let deep = format!("{{\"meta\":{}{}}}", "[".repeat(40), "]".repeat(40));
+        assert!(parse_action_line(&deep).is_err());
+    }
+
+    #[test]
+    fn rejects_overflowing_f32_fields() {
+        assert!(parse_action_line(r#"{"dyaw":1e300}"#).is_err());
+        assert!(parse_action_line(r#"{"dpitch":-1e300}"#).is_err());
+        assert!(parse_action_line(r#"{"forward":1e300}"#).is_err());
+        assert!(parse_action_line(r#"{"dyaw":1.5,"note":"héllo \u00e9"}"#).is_ok());
+    }
+
+    #[test]
+    fn parse_latest_tolerates_bom_and_unicode_whitespace() {
+        let mut bytes = vec![0xEF, 0xBB, 0xBF];
+        bytes.extend_from_slice(EXAMPLE.as_bytes());
+        bytes.extend_from_slice("\r\n\u{00a0}\n".as_bytes());
+        let (a, hash, errors) = parse_latest(&bytes);
+        assert_eq!(a.unwrap().seq, 12);
+        assert!(hash.is_some());
+        assert_eq!(errors, 0);
+    }
+
+    #[test]
+    #[ignore = "microbenchmark; run with --ignored --nocapture"]
+    fn bench_parse_and_snapshot_read() {
+        use std::hint::black_box;
+        let bytes = (0..200)
+            .map(|_| EXAMPLE)
+            .collect::<Vec<_>>()
+            .join("\n")
+            .into_bytes();
+        let iters = 200usize;
+
+        // Old parse_latest behavior: lossy String per line + double trim +
+        // parse_action_line per line.
+        let t = Instant::now();
+        for _ in 0..iters {
+            let mut action = None;
+            let mut hash = None;
+            let mut errors = 0usize;
+            for raw in bytes.split(|&b| b == b'\n') {
+                let text = String::from_utf8_lossy(raw);
+                let text = text
+                    .trim_matches(|c: char| c == '\r' || c == '\u{feff}' || c.is_whitespace());
+                if text.is_empty() {
+                    continue;
+                }
+                match parse_action_line(text) {
+                    Ok(a) => {
+                        action = Some(a);
+                        hash = Some(fnv1a(text.as_bytes()));
+                    }
+                    Err(_) => errors += 1,
+                }
+            }
+            black_box((action, hash, errors));
+        }
+        let old_parse = t.elapsed().as_secs_f64() * 1e6 / iters as f64;
+
+        let t = Instant::now();
+        for _ in 0..iters {
+            black_box(parse_latest(black_box(&bytes)));
+        }
+        let new_parse = t.elapsed().as_secs_f64() * 1e6 / iters as f64;
+        println!(
+            "parse_latest 200-line/{}B: old {:.1} us/op -> new {:.1} us/op ({:.2}x)",
+            bytes.len(),
+            old_parse,
+            new_parse,
+            old_parse / new_parse
+        );
+
+        let one = format!("{EXAMPLE}\n").into_bytes();
+        let t = Instant::now();
+        for _ in 0..iters {
+            black_box(parse_latest(black_box(&one)));
+        }
+        let one_parse = t.elapsed().as_secs_f64() * 1e6 / iters as f64;
+        println!(
+            "parse_latest 1-line/{}B: {:.2} us/op (incl. 1 fnv1a of line)",
+            one.len(),
+            one_parse
+        );
+
+        let path = temp_action_path("bench");
+        std::fs::write(&path, &one).unwrap();
+        let reads = 1000usize;
+        let t = Instant::now();
+        for _ in 0..reads {
+            let meta = std::fs::metadata(&path).unwrap();
+            let mtime = meta.modified().ok();
+            let bytes = std::fs::read(&path).unwrap();
+            let (action, line_hash, parse_errors) = parse_latest(&bytes);
+            black_box(Snapshot {
+                action,
+                line_hash,
+                mtime,
+                file_hash: fnv1a(&bytes),
+                parse_errors,
+            });
+        }
+        let old_read = t.elapsed().as_secs_f64() * 1e6 / reads as f64;
+
+        let mut reader = SnapshotReader::new();
+        let t = Instant::now();
+        for _ in 0..reads {
+            black_box(reader.read(black_box(&path)).unwrap());
+        }
+        let new_read = t.elapsed().as_secs_f64() * 1e6 / reads as f64;
+        println!(
+            "read snapshot 1-line: metadata+read+parse {:.2} us/op -> SnapshotReader {:.2} us/op ({:.2}x)",
+            old_read,
+            new_read,
+            old_read / new_read
+        );
         std::fs::remove_file(&path).unwrap();
     }
 

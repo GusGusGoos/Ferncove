@@ -51,19 +51,32 @@ USAGE\n\
 DECISIONS\n\
   accept | reject | followup | pending\n\
   Options for `decision`:\n\
-    --note TEXT          local note kept in the ledger (never uploaded)\n\
+    --note TEXT          local note kept in the ledger (never uploaded);\n\
+                         use --note \"\" to clear an existing note\n\
     --tag TAG            local tag; may be repeated\n\
     --group train|eval|none   candidate group used for train/eval leakage checks\n\
     --accept-copy        with `accept` only: copy the original bundle to\n\
                          <state-dir>/accepted/<bundle_id>/ (never overwrites)\n\
     --state-dir DIR      override the state folder\n\
     --json               print the recorded event as JSON\n\
+  Values beginning with '-' must use the --flag=value form (for example\n\
+  --note=-draft).\n\
 \n\
 ACCEPT RULES (fail closed)\n\
   accept is refused unless the manifest hashes verify, independent validation\n\
   passes, there are no critical leak findings, and the bundle is not a duplicate\n\
   / train-eval leakage conflict in the ledger. Reject/followup/pending only\n\
   record a decision; nothing is uploaded and no network is ever used.\n\
+\n\
+READING A SCAN\n\
+  ELIGIBILITY: READY TO ACCEPT means every blocking check passed. It is not a\n\
+  legal certification and does not record a decision for you: review the\n\
+  checklist and record accept/reject/followup/pending with a note.\n\
+  Warnings and advisory gameplay-quality signals (validation.quality_signals\n\
+  / the data_quality checklist row) never block acceptance.\n\
+  --json output: scan prints the scan report; decision wraps\n\
+  {{state_file, decisions_file, accepted_copy_path, event}}; list prints the\n\
+  persisted ledger state.\n\
 \n\
 STATE FOLDER\n\
   Default: {default_state}\n\
@@ -74,7 +87,7 @@ OTHER\n\
   `scan` exits 0 when the scan completed (the report says whether the bundle is\n\
   accept-eligible), 1 on I/O or ledger errors, 2 on usage errors.\n\
   `decision` exits 0 on success, 1 when refused/blocked, 2 on usage errors.\n\
-  The GUI opens at 900x600; `--help` is available as `-h` too.",
+  The GUI opens at 900x600; `--help`/`-h` is only accepted as a top-level flag.",
         name = brand::APP_NAME,
         version = env!("CARGO_PKG_VERSION"),
         tagline = brand::TAGLINE,
@@ -88,19 +101,27 @@ fn value_after(
     i: &mut usize,
     inline: Option<&str>,
     flag: &str,
+    allow_empty: bool,
 ) -> Result<String, String> {
     if let Some(v) = inline {
-        if v.is_empty() {
+        if v.is_empty() && !allow_empty {
             return Err(format!("{flag} requires a non-empty value"));
         }
         return Ok(v.to_string());
     }
+    let next = tokens
+        .get(*i + 1)
+        .ok_or_else(|| format!("{flag} requires a value"))?;
+    if is_flag(next) {
+        return Err(format!(
+            "{flag} requires a value (got option {next:?}); use {flag}=VALUE if the value starts with '-'"
+        ));
+    }
+    if next.is_empty() && !allow_empty {
+        return Err(format!("{flag} requires a non-empty value"));
+    }
     *i += 1;
-    tokens
-        .get(*i)
-        .cloned()
-        .filter(|v| !v.is_empty())
-        .ok_or_else(|| format!("{flag} requires a value"))
+    Ok(next.clone())
 }
 
 fn is_flag(t: &str) -> bool {
@@ -113,13 +134,14 @@ pub fn parse_args(args: &[String]) -> Result<Command, String> {
     if args.is_empty() {
         return Ok(Command::Gui { state_dir: None });
     }
-    if args.iter().any(|a| a == "--help" || a == "-h") {
+    if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
         return Ok(Command::Help);
     }
     let sub = args[0].as_str();
     let rest = &args[1..];
     match sub {
-        "help" => Ok(Command::Help),
+        "help" if rest.is_empty() => Ok(Command::Help),
+        "help" => Err(format!("unexpected argument {:?} for help", rest[0])),
         "gui" => parse_gui(rest),
         "scan" => parse_scan(rest),
         "decision" => parse_decision(rest),
@@ -137,9 +159,9 @@ fn parse_gui(rest: &[String]) -> Result<Command, String> {
     while i < rest.len() {
         let t = rest[i].as_str();
         if t == "--state-dir" {
-            state_dir = Some(PathBuf::from(value_after(rest, &mut i, None, "--state-dir")?));
+            state_dir = Some(PathBuf::from(value_after(rest, &mut i, None, "--state-dir", false)?));
         } else if let Some(v) = t.strip_prefix("--state-dir=") {
-            state_dir = Some(PathBuf::from(value_after(rest, &mut i, Some(v), "--state-dir")?));
+            state_dir = Some(PathBuf::from(value_after(rest, &mut i, Some(v), "--state-dir", false)?));
         } else if is_flag(t) {
             return Err(format!("unknown flag {t:?} for gui"));
         } else {
@@ -158,9 +180,9 @@ fn parse_scan(rest: &[String]) -> Result<Command, String> {
     while i < rest.len() {
         let t = rest[i].as_str();
         if t == "--state-dir" {
-            state_dir = Some(PathBuf::from(value_after(rest, &mut i, None, "--state-dir")?));
+            state_dir = Some(PathBuf::from(value_after(rest, &mut i, None, "--state-dir", false)?));
         } else if let Some(v) = t.strip_prefix("--state-dir=") {
-            state_dir = Some(PathBuf::from(value_after(rest, &mut i, Some(v), "--state-dir")?));
+            state_dir = Some(PathBuf::from(value_after(rest, &mut i, Some(v), "--state-dir", false)?));
         } else if t == "--json" {
             json = true;
         } else if is_flag(t) {
@@ -194,21 +216,21 @@ fn parse_decision(rest: &[String]) -> Result<Command, String> {
     while i < rest.len() {
         let t = rest[i].as_str();
         if t == "--state-dir" {
-            state_dir = Some(PathBuf::from(value_after(rest, &mut i, None, "--state-dir")?));
+            state_dir = Some(PathBuf::from(value_after(rest, &mut i, None, "--state-dir", false)?));
         } else if let Some(v) = t.strip_prefix("--state-dir=") {
-            state_dir = Some(PathBuf::from(value_after(rest, &mut i, Some(v), "--state-dir")?));
+            state_dir = Some(PathBuf::from(value_after(rest, &mut i, Some(v), "--state-dir", false)?));
         } else if t == "--note" {
-            note = Some(value_after(rest, &mut i, None, "--note")?);
+            note = Some(value_after(rest, &mut i, None, "--note", true)?);
         } else if let Some(v) = t.strip_prefix("--note=") {
-            note = Some(value_after(rest, &mut i, Some(v), "--note")?);
+            note = Some(value_after(rest, &mut i, Some(v), "--note", true)?);
         } else if t == "--tag" {
-            tags.push(value_after(rest, &mut i, None, "--tag")?);
+            tags.push(value_after(rest, &mut i, None, "--tag", false)?);
         } else if let Some(v) = t.strip_prefix("--tag=") {
-            tags.push(value_after(rest, &mut i, Some(v), "--tag")?);
+            tags.push(value_after(rest, &mut i, Some(v), "--tag", false)?);
         } else if t == "--group" {
-            group_raw = Some(value_after(rest, &mut i, None, "--group")?);
+            group_raw = Some(value_after(rest, &mut i, None, "--group", false)?);
         } else if let Some(v) = t.strip_prefix("--group=") {
-            group_raw = Some(value_after(rest, &mut i, Some(v), "--group")?);
+            group_raw = Some(value_after(rest, &mut i, Some(v), "--group", false)?);
         } else if t == "--accept-copy" {
             accept_copy = true;
         } else if t == "--json" {
@@ -265,9 +287,9 @@ fn parse_list(rest: &[String]) -> Result<Command, String> {
     while i < rest.len() {
         let t = rest[i].as_str();
         if t == "--state-dir" {
-            state_dir = Some(PathBuf::from(value_after(rest, &mut i, None, "--state-dir")?));
+            state_dir = Some(PathBuf::from(value_after(rest, &mut i, None, "--state-dir", false)?));
         } else if let Some(v) = t.strip_prefix("--state-dir=") {
-            state_dir = Some(PathBuf::from(value_after(rest, &mut i, Some(v), "--state-dir")?));
+            state_dir = Some(PathBuf::from(value_after(rest, &mut i, Some(v), "--state-dir", false)?));
         } else if t == "--json" {
             json = true;
         } else if is_flag(t) {
@@ -373,6 +395,30 @@ pub fn render_scan_text(o: &ScanOutcome) -> String {
             ));
         }
     }
+
+    let q = &v.quality_signals;
+    s.push_str("\nGAMEPLAY QUALITY SIGNALS (advisory only, never blocks acceptance)\n");
+    s.push_str(&format!(
+        "  deaths: {} dead row(s), {} death transition(s); idle: {} row(s), longest run {}; actions: {} change(s), longest same-action run {} of {} valid-action row(s)\n",
+        q.dead_rows,
+        q.death_events,
+        q.idle_rows,
+        q.longest_idle_run,
+        q.action_change_rows,
+        q.longest_same_action_run,
+        v.action_dist.total()
+    ));
+    s.push_str(&format!(
+        "  yaw reversals: {}; position jumps (>64 blocks): {}; dimension changes: {}\n",
+        q.yaw_reversals, q.position_jumps, q.dimension_changes
+    ));
+    if q.alerts.is_empty() {
+        s.push_str("  no heuristic alerts\n");
+    } else {
+        for a in &q.alerts {
+            s.push_str(&format!("  ALERT [{}]: {}\n", a.code, a.message));
+        }
+    }
     if !r.verification.errors.is_empty() {
         s.push_str("\nVERIFICATION ERRORS\n");
         for e in &r.verification.errors {
@@ -444,6 +490,17 @@ pub fn render_scan_text(o: &ScanOutcome) -> String {
         "\nLEDGER: entry {} recorded={} new={} previous_decision={:?}\n",
         r.ledger.entry_key, r.ledger.recorded, r.ledger.new_entry, r.ledger.previous_decision
     ));
+    s.push_str("\nNEXT STEPS\n");
+    s.push_str(&format!(
+        "  - Record your decision locally (nothing is uploaded):\n      {} decision <bundle> accept|reject|followup|pending [--note TEXT] [--tag TAG] [--group train|eval|none] [--accept-copy] --state-dir <state-folder>\n",
+        brand::CLI_BIN
+    ));
+    if r.eligibility.accept_eligible {
+        s.push_str("  - This bundle is READY TO ACCEPT; acceptance is still your judgement. Review warnings and advisory quality alerts first.\n");
+    } else {
+        s.push_str("  - This bundle is BLOCKED for acceptance; read the blockers above. Reject/followup/pending are still available.\n");
+    }
+    s.push_str("  - Notes and tags stay in the local ledger; --accept-copy archives the original bundle under accepted/.\n");
     s.push_str(&format!("Validator scope: {}\n", r.validator_scope));
     s
 }
@@ -606,6 +663,14 @@ fn exec_list(state_dir: Option<PathBuf>, json: bool) -> i32 {
         if let Some(c) = &e.accepted_copy {
             println!("    accepted_copy: {c}");
         }
+        if let Some(s) = &e.stats {
+            if s.quality_alerts > 0 {
+                println!(
+                    "    quality alerts (advisory, not blockers): {}",
+                    s.quality_alerts
+                );
+            }
+        }
         if !e.blockers.is_empty() {
             println!("    blockers: {}", e.blockers.join("; "));
         }
@@ -702,5 +767,57 @@ mod tests {
         assert!(parse_args(&sv(&["frobnicate"])).is_err());
         assert!(parse_args(&sv(&["scan"])).is_err());
         assert!(parse_args(&sv(&["list", "--state-dir"])).is_err());
+    }
+
+    #[test]
+    fn parser_help_is_top_level_and_options_do_not_swallow_flags() {
+        // --help/-h only work as the sole top-level flag; a malformed
+        // subcommand can no longer be masked by a trailing --help.
+        assert_eq!(parse_args(&sv(&["--help"])).unwrap(), Command::Help);
+        assert_eq!(parse_args(&sv(&["-h"])).unwrap(), Command::Help);
+        assert_eq!(parse_args(&sv(&["help"])).unwrap(), Command::Help);
+        assert!(parse_args(&sv(&["help", "scan"])).is_err());
+        assert!(parse_args(&sv(&["scan", "b.zip", "--help"])).is_err());
+        assert!(parse_args(&sv(&["scan", "--bogus", "-h"])).is_err());
+        assert!(parse_args(&sv(&["decision", "b.zip", "accept", "--help"])).is_err());
+
+        // A missing option value must not consume the following option.
+        assert!(parse_args(&sv(&["scan", "b.zip", "--state-dir", "--json"])).is_err());
+        assert!(parse_args(&sv(&["decision", "b.zip", "accept", "--group", "--json"])).is_err());
+        assert!(parse_args(&sv(&["decision", "b.zip", "accept", "--tag", "--json"])).is_err());
+        assert!(parse_args(&sv(&["decision", "b.zip", "accept", "--note", "--json"])).is_err());
+        assert!(parse_args(&sv(&["decision", "b.zip", "accept", "--state-dir="])).is_err());
+        assert!(parse_args(&sv(&["scan", "b.zip", "--state-dir="])).is_err());
+
+        // Empty notes are allowed (they clear a stored note); inline values
+        // may start with '-' so notes such as "-draft" remain expressible.
+        assert_eq!(
+            parse_args(&sv(&["decision", "b.zip", "accept", "--note", ""])).unwrap(),
+            Command::Decision {
+                bundle: PathBuf::from("b.zip"),
+                decision: Decision::Accepted,
+                note: Some(String::new()),
+                tags: vec![],
+                group: None,
+                accept_copy: false,
+                state_dir: None,
+                json: false,
+            }
+        );
+        assert_eq!(
+            parse_args(&sv(&["decision", "b.zip", "reject", "--note=-draft"])).unwrap(),
+            Command::Decision {
+                bundle: PathBuf::from("b.zip"),
+                decision: Decision::Rejected,
+                note: Some("-draft".into()),
+                tags: vec![],
+                group: None,
+                accept_copy: false,
+                state_dir: None,
+                json: false,
+            }
+        );
+        assert!(parse_args(&sv(&["decision", "b.zip", "accept", "--tag", ""])).is_err());
+        assert!(parse_args(&sv(&["decision", "b.zip", "accept", "--note="])).is_ok());
     }
 }

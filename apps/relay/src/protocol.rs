@@ -2,7 +2,7 @@
 //! payloads and the compression/size caps shared by server, client and tests.
 
 use crate::auth::{valid_session_id, valid_stream_id};
-use crate::validate::validate_player_state_str;
+use crate::validate::{validate_player_state_str, validate_player_state_str_meta};
 use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
 use flate2::Compression;
@@ -21,9 +21,10 @@ pub const OBS_VERSION: u32 = 2;
 pub const MAX_COMPRESSED_BYTES: usize = 64 * 1024;
 /// Maximum decompressed envelope JSON size.
 pub const MAX_ENVELOPE_BYTES: usize = 256 * 1024;
-/// Client-side cap for compressed observation responses.  The server stores
-/// decompressed envelopes (<=256 KiB) and re-compresses them, so a legal
-/// response can be slightly larger than the 64 KiB request cap.
+/// Client-side cap for compressed observation responses.  The relay retains
+/// the compressed request bytes (<=64 KiB, already validated to decompress to
+/// <=256 KiB) and serves them without recompression; this remains a defensive
+/// upper bound for any legal response.
 pub const MAX_RESPONSE_COMPRESSED_BYTES: usize = MAX_ENVELOPE_BYTES + 64 * 1024;
 pub const MAX_SNAPSHOTS: usize = 8;
 pub const MAX_WAIT_MS: u64 = 20_000;
@@ -207,13 +208,7 @@ pub fn parse_envelope(bytes: &[u8]) -> Result<Envelope, ProtocolError> {
     serde_json::from_str::<Envelope>(text).map_err(|_| ProtocolError("invalid_envelope"))
 }
 
-/// Full untrusted validation of a decoded envelope:
-/// - protocol version / type / schema versions,
-/// - stream-scoped identifier match,
-/// - 1..=8 snapshots with contiguous sequence numbers,
-/// - every snapshot's raw `obs` passes the untrusted schema-2 PlayerState
-///   validator.
-pub fn validate_envelope(env: &Envelope, expected_stream: &str) -> Result<(), ProtocolError> {
+fn validate_envelope_header(env: &Envelope, expected_stream: &str) -> Result<(), ProtocolError> {
     if env.v != PROTOCOL_VERSION || env.kind != ENVELOPE_TYPE {
         return Err(ProtocolError("invalid_envelope"));
     }
@@ -241,17 +236,73 @@ pub fn validate_envelope(env: &Envelope, expected_stream: &str) -> Result<(), Pr
     if span != n as u64 {
         return Err(ProtocolError("invalid_envelope"));
     }
+    Ok(())
+}
+
+fn snapshot_want_seq(env: &Envelope, i: usize, snap: &Snapshot) -> Result<(), ProtocolError> {
+    let want = env
+        .first_seq
+        .checked_add(i as u64)
+        .ok_or(ProtocolError("invalid_envelope"))?;
+    if snap.seq != want {
+        return Err(ProtocolError("non_contiguous_sequences"));
+    }
+    Ok(())
+}
+
+/// Full untrusted validation of a decoded envelope:
+/// - protocol version / type / schema versions,
+/// - stream-scoped identifier match,
+/// - 1..=8 snapshots with contiguous sequence numbers,
+/// - every snapshot's raw `obs` passes the untrusted schema-2 PlayerState
+///   validator.
+pub fn validate_envelope(env: &Envelope, expected_stream: &str) -> Result<(), ProtocolError> {
+    validate_envelope_header(env, expected_stream)?;
     for (i, snap) in env.snapshots.iter().enumerate() {
-        let want = env
-            .first_seq
-            .checked_add(i as u64)
-            .ok_or(ProtocolError("invalid_envelope"))?;
-        if snap.seq != want {
-            return Err(ProtocolError("non_contiguous_sequences"));
-        }
+        snapshot_want_seq(env, i, snap)?;
         validate_player_state_str(snap.obs.get()).map_err(|_| ProtocolError("invalid_obs"))?;
     }
     Ok(())
+}
+
+/// Validate an envelope and enforce that every snapshot belongs to
+/// `expected_player`.  Each snapshot's `obs` is parsed only once; malformed
+/// snapshots are reported as `invalid_obs` before any `player_mismatch`.
+pub fn validate_envelope_for_player(
+    env: &Envelope,
+    expected_stream: &str,
+    expected_player: &str,
+) -> Result<(), ProtocolError> {
+    validate_envelope_header(env, expected_stream)?;
+    let mut mismatch = false;
+    for (i, snap) in env.snapshots.iter().enumerate() {
+        snapshot_want_seq(env, i, snap)?;
+        let (name, _) = validate_player_state_str_meta(snap.obs.get())
+            .map_err(|_| ProtocolError("invalid_obs"))?;
+        if name != expected_player {
+            mismatch = true;
+        }
+    }
+    if mismatch {
+        return Err(ProtocolError("player_mismatch"));
+    }
+    Ok(())
+}
+
+/// Validate an envelope and return the latest snapshot's `(player_name, tick)`
+/// from the same parse used for validation.
+pub fn validate_envelope_with_meta(
+    env: &Envelope,
+    expected_stream: &str,
+) -> Result<(String, u64), ProtocolError> {
+    validate_envelope_header(env, expected_stream)?;
+    let mut last = (String::new(), 0u64);
+    for (i, snap) in env.snapshots.iter().enumerate() {
+        snapshot_want_seq(env, i, snap)?;
+        last = validate_player_state_str_meta(snap.obs.get())
+            .map_err(|_| ProtocolError("invalid_obs"))?;
+    }
+    Ok(last)
 }
 
 /// Parse + fully validate an envelope against the expected stream id.
@@ -262,6 +313,17 @@ pub fn decode_and_validate_envelope(
     let env = parse_envelope(bytes)?;
     validate_envelope(&env, expected_stream)?;
     Ok(env)
+}
+
+/// Parse + fully validate an envelope, also returning the latest snapshot's
+/// `(player_name, tick)` so callers do not parse the latest `obs` twice.
+pub fn decode_and_validate_envelope_with_meta(
+    bytes: &[u8],
+    expected_stream: &str,
+) -> Result<(Envelope, String, u64), ProtocolError> {
+    let env = parse_envelope(bytes)?;
+    let (name, tick) = validate_envelope_with_meta(&env, expected_stream)?;
+    Ok((env, name, tick))
 }
 
 /// Build an envelope from raw observation JSON strings (used by tests, the
@@ -438,6 +500,55 @@ mod tests {
         let mut bad = env8.clone();
         bad.last_seq = u64::MAX;
         assert!(validate_envelope(&bad, "st_a").is_err());
+    }
+
+    #[test]
+    fn envelope_meta_and_player_validation_preserve_error_precedence() {
+        let raws = vec![valid_obs(7), valid_obs(9)];
+        let env = build_envelope("st_abc", "s", 1, None, &raws).unwrap();
+        assert_eq!(
+            validate_envelope_with_meta(&env, "st_abc").unwrap(),
+            ("bot".to_string(), 9)
+        );
+        let (decoded, name, tick) =
+            decode_and_validate_envelope_with_meta(&serde_json::to_vec(&env).unwrap(), "st_abc")
+                .unwrap();
+        assert_eq!(decoded.last_seq, 2);
+        assert_eq!((name.as_str(), tick), ("bot", 9));
+
+        validate_envelope_for_player(&env, "st_abc", "bot").unwrap();
+        assert_eq!(
+            validate_envelope_for_player(&env, "st_abc", "eve"),
+            Err(ProtocolError("player_mismatch"))
+        );
+
+        // A wrong player in one snapshot plus an invalid obs in a later one
+        // must report invalid_obs (full validation precedes player mismatch).
+        let mixed = Envelope {
+            v: 1,
+            kind: "batch".into(),
+            stream_id: "st_abc".into(),
+            session_id: "s".into(),
+            obs_schema: 2,
+            obs_version: 2,
+            first_seq: 1,
+            last_seq: 2,
+            dropped: None,
+            snapshots: vec![
+                Snapshot {
+                    seq: 1,
+                    obs: RawValue::from_string(valid_obs(1)).unwrap(),
+                },
+                Snapshot {
+                    seq: 2,
+                    obs: RawValue::from_string("{\"schema\":2}".into()).unwrap(),
+                },
+            ],
+        };
+        assert_eq!(
+            validate_envelope_for_player(&mixed, "st_abc", "eve"),
+            Err(ProtocolError("invalid_obs"))
+        );
     }
 
     #[test]

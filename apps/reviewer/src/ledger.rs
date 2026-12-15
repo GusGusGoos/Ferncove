@@ -73,6 +73,9 @@ pub struct EntryStats {
     pub validation_warnings: usize,
     pub duplicate_blockers: usize,
     pub source_kind: String,
+    /// Advisory quality alert count from the last scan (never a blocker).
+    #[serde(default)]
+    pub quality_alerts: usize,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -275,7 +278,9 @@ pub fn check_duplicates(
         });
     };
     for (key, other) in &state.entries {
-        if key == current_key {
+        if key == current_key || other.decision == Decision::Rejected {
+            // Rejected entries are kept for history only: they must not block
+            // a corrected re-export or pin a contributor to a trained group.
             continue;
         }
         let short: String = key.chars().take(24).collect();
@@ -984,6 +989,32 @@ mod tests {
     }
 
     #[test]
+    fn rejected_entries_do_not_block_duplicates_or_contributor_groups() {
+        let sha = "a".repeat(64);
+        let id = Identity {
+            bundle_id: Some("bundle-a"),
+            take_uid: Some("take-a"),
+            contributor_id: Some("contrib-a"),
+            bundle_sha256: Some(sha.as_str()),
+            shard_hashes: ["shard-1"].into_iter().collect(),
+        };
+        for decision in [Decision::Pending, Decision::NeedsFollowup, Decision::Accepted] {
+            let mut st = state_with_a(Some("train"));
+            st.entries.get_mut("zip:a").unwrap().decision = decision;
+            let r = check_duplicates(&st, "zip:b", &id, Some(Some("eval")));
+            assert!(!r.clean, "{decision:?} must still block");
+            assert_eq!(r.contributor_groups_in_use, vec!["train".to_string()]);
+        }
+        let mut st = state_with_a(Some("train"));
+        st.entries.get_mut("zip:a").unwrap().decision = Decision::Rejected;
+        let r = check_duplicates(&st, "zip:b", &id, Some(Some("eval")));
+        assert!(r.clean, "{:?}", r.duplicates);
+        assert!(r.duplicates.is_empty());
+        assert!(r.contributor_groups_in_use.is_empty());
+        let _ = st;
+    }
+
+    #[test]
     fn same_entry_is_not_a_duplicate_but_is_flagged_existing() {
         let st = state_with_a(None);
         let sha = "a".repeat(64);
@@ -1033,5 +1064,33 @@ mod tests {
         assert_eq!(names, vec!["review-state.json".to_string()]);
         assert_eq!(ReviewState::load(dir.path()).unwrap().entries.len(), 1);
         let _ = entry("zip:x");
+    }
+
+    #[test]
+    fn old_entry_stats_without_quality_alerts_still_load() {
+        let stats = EntryStats {
+            rows: 24,
+            quality: "good".into(),
+            source_kind: "zip".into(),
+            ..EntryStats::default()
+        };
+        let mut v = serde_json::to_value(&stats).unwrap();
+        v.as_object_mut().unwrap().remove("quality_alerts");
+        let old: EntryStats = serde_json::from_value(v).unwrap();
+        assert_eq!(old.rows, 24);
+        assert_eq!(old.quality_alerts, 0);
+
+        // A whole state file written before the additive field existed loads
+        // and keeps schema 1.
+        let mut st = state_with_a(None);
+        st.entries.get_mut("zip:a").unwrap().stats = Some(stats);
+        let mut state_v = serde_json::to_value(&st).unwrap();
+        let stats_v = state_v["entries"]["zip:a"]["stats"].as_object_mut().unwrap();
+        stats_v.remove("quality_alerts");
+        assert!(!stats_v.contains_key("quality_alerts"));
+        let old_state: ReviewState = serde_json::from_value(state_v).unwrap();
+        assert_eq!(old_state.schema, STATE_SCHEMA);
+        let loaded = old_state.entries.get("zip:a").unwrap();
+        assert_eq!(loaded.stats.as_ref().unwrap().quality_alerts, 0);
     }
 }

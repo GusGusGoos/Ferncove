@@ -1,0 +1,3 @@
+Ferncove Data Grant (synthetic fixture text for tests)
+
+1. Contributed gameplay may be used for research, training, evaluation and derived models.

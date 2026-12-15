@@ -181,7 +181,8 @@ pub fn build_rows(spec: &FixtureSpec) -> Vec<Value> {
             "controls".into(),
             json!({
                 "up": up, "down": down, "left": left, "right": right,
-                "jump": jump, "sneak": sneak, "aux1": aux1, "dig": dig, "place": place
+                "jump": jump, "sneak": sneak, "aux1": aux1, "sprint": aux1,
+                "zoom": false, "dig": dig, "place": place
             }),
         );
         row.insert(
@@ -436,6 +437,36 @@ pub fn reencode_manifest_files(files: &mut BTreeMap<String, Vec<u8>>) -> Result<
     }
     manifest["files"] = Value::Array(listed);
     set_manifest(files, &manifest)
+}
+
+/// Refresh the shard byte totals in `validation/report.json` and
+/// `manifest.validation` after a test edits row payloads, then re-hash the
+/// manifest file list. Durations, row counts and ticks are left unchanged.
+pub fn refresh_byte_summaries(files: &mut BTreeMap<String, Vec<u8>>) -> Result<()> {
+    let bytes: u64 = files
+        .iter()
+        .filter(|(path, _)| path.starts_with("take/") && path.ends_with(".jsonl"))
+        .map(|(_, data)| data.len() as u64)
+        .sum();
+    let report_bytes = files
+        .get("validation/report.json")
+        .context("validation/report.json missing")?
+        .clone();
+    let mut report: Value = serde_json::from_slice(&report_bytes)?;
+    let obj = report
+        .as_object_mut()
+        .context("validation/report.json is not an object")?;
+    obj.insert("bytes".into(), json!(bytes));
+    files.insert(
+        "validation/report.json".into(),
+        serde_json::to_vec_pretty(&report)?,
+    );
+    let mut manifest = manifest_of(files)?;
+    if let Some(val) = manifest.get_mut("validation").and_then(Value::as_object_mut) {
+        val.insert("bytes".into(), json!(bytes));
+    }
+    set_manifest(files, &manifest)?;
+    reencode_manifest_files(files)
 }
 
 /// Edit one JSONL row across the fixture shards, then return whether the

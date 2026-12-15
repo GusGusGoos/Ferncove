@@ -8,8 +8,8 @@ you can send to the Ferncove project.
 - No account, no sign-in, no telemetry, and no upload in this version.
 - No tasks, goals, routes, timers, or required play style.
 - Raw sessions stay on the contributor's PC until they choose to export.
-- The recording uses the Ferncove observation/action contract, so takes and
-  bundles can be consumed without conversion.
+- The recording uses the same observation/action contract as the Ferncove
+  trainer, so it can be trained on without conversion.
 
 Status: **0.1.0 release candidate**, Windows 10/11 x64, portable ZIP. The app and
 the end-to-end path are tested; no real external contributor sessions exist yet.
@@ -77,7 +77,8 @@ A bundle already exported elsewhere is not touched.
 
 ## Check results
 
-The bundled dataset validator is pinned into the release:
+The bundled validator is the Ferncove dataset validator (`dataset check`),
+pinned into the release:
 
 | Result in the app | Meaning |
 |---|---|
@@ -116,10 +117,10 @@ the contributor ticks it.
 
 ```powershell
 cd apps\recorder
+cargo test --release --lib -- --test-threads=1
 cargo build --release
 powershell -ExecutionPolicy Bypass -File .\scripts\stage.ps1 -Zip `
-  -LuantiSource C:\path\to\luanti `
-  -ValidatorExe C:\path\to\validator.exe
+  -LuantiSource C:\path\to\luanti -ValidatorExe C:\path\to\validator.exe
 ```
 
 Outputs:
@@ -128,13 +129,18 @@ Outputs:
 - `dist\Ferncove-Recorder-0.1.0.zip` - the shareable ZIP
 - `dist\Ferncove-Recorder-0.1.0.zip.sha256`
 
-`-LuantiSource` (or the `FERNCOVE_LUANTI_SOURCE` environment variable) must
-point at a Luanti 5.18.1 tree with Mineclonia 0.124.1 installed.
-`-ValidatorExe` (or `FERNCOVE_VALIDATOR_EXE`) supplies the dataset validator;
-the official release bundles it as `tools\ferncove.exe`. The script copies only the needed
-Luanti subset, the four legacy-ID Ferncove mods (`miniagi_agent`,
+`-LuantiSource` (or the `FERNCOVE_LUANTI_SOURCE` environment variable; the
+legacy `MINIAGI_LUANTI_SOURCE` is also accepted when the new name is unset)
+must point at a Luanti 5.18.1 tree with Mineclonia 0.124.1 installed.
+`-ValidatorExe` (or `FERNCOVE_VALIDATOR_EXE`) supplies the dataset validator
+copied into `tools\ferncove.exe`. The public repository does not contain
+Trainer, so pass the validator explicitly (the official Recorder release
+bundles it as `tools\ferncove.exe`). The script copies only the needed
+Luanti subset, never copies the source tree's `mods` folder wholesale, and
+stages exactly the four legacy-ID Ferncove mods (`miniagi_agent`,
 `miniagi_bridge`, `miniagi_recorder`, `miniagi_collector`), notices and
-licenses, then writes `VERSION.json` with hashes. The relay observer mod is
+licenses, then writes `VERSION.json` with hashes. `verify` and staging both
+reject unexpected mods, including any observer mod, so the relay observer is
 never included in the Recorder package.
 
 The staged bundle is verified on every start:
@@ -193,11 +199,13 @@ feature.
   They are enough for the contract but not for pixel-based video models.
 - F8 is a global hotkey and can conflict with another app; Stop & Save and
   closing the game window are the fallbacks.
-- The app has four unit tests for path/sanitization/formatting helpers. The main
-  confidence comes from the headless smoke path (record -> validate -> export)
-  and Ferncove Review's independent scan of the exported bundle. The GUI
-  click-through has not been completed on a contributor machine in this
-  release environment.
+- The app has unit tests for path/sanitization/formatting helpers, atomic
+  writes and ID validation, session repair/recovery, incremental log matching,
+  bundle verification, and validator report summaries. Run them with
+  `cargo test --release --lib -- --test-threads=1`. The main confidence comes
+  from the headless smoke path (record -> validate -> export) and Ferncove
+  Review's independent scan of the exported bundle. The GUI click-through has
+  not been completed on a contributor machine in this release environment.
 
 ## Evidence
 
@@ -216,5 +224,5 @@ feature.
 - `assets/DATA_GRANT.txt` - data terms for exported gameplay.
 - `assets/PRIVACY.txt` - what is and is not recorded.
 - `licenses/THIRD-PARTY.txt` - bundled software notices.
-- `../../docs/ARCHITECTURE.md` - observation/action contract.
-- `../../docs/DATA.md` - bundle layout and validation flow.
+- `docs/ARCHITECTURE.md` - observation/action contract and system overview.
+- `docs/REVIEWER.md` - bundle review checks and validator contract details.

@@ -1,3 +1,5 @@
+use std::sync::OnceLock;
+
 use sha2::{Digest, Sha256};
 
 pub const CONSENT_VERSION: &str = "1.0";
@@ -12,11 +14,13 @@ pub fn sha256_text(text: &str) -> String {
 }
 
 pub fn data_grant_sha256() -> String {
-    sha256_text(DATA_GRANT)
+    static HASH: OnceLock<String> = OnceLock::new();
+    HASH.get_or_init(|| sha256_text(DATA_GRANT)).clone()
 }
 
 pub fn privacy_sha256() -> String {
-    sha256_text(PRIVACY)
+    static HASH: OnceLock<String> = OnceLock::new();
+    HASH.get_or_init(|| sha256_text(PRIVACY)).clone()
 }
 
 pub fn human_bytes(bytes: u64) -> String {

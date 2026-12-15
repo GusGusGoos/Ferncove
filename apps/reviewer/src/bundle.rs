@@ -39,8 +39,11 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             max_entries: 2000,
-            max_total_uncompressed: 2 * 1024 * 1024 * 1024,
-            max_single_file: 1024 * 1024 * 1024,
+            // Sized for 10+ hour gameplay takes (hundreds of ~2000-tick shards):
+            // the uncompressed payload of a multi-hour take can exceed 2 GiB
+            // even when the ZIP itself is small.
+            max_total_uncompressed: 16 * 1024 * 1024 * 1024,
+            max_single_file: 4 * 1024 * 1024 * 1024,
         }
     }
 }
@@ -409,7 +412,7 @@ enum HashOutcome {
 fn hash_file_capped(path: &Path, cap: u64) -> io::Result<HashOutcome> {
     let mut f = File::open(path)?;
     let mut h = Sha256::new();
-    let mut buf = [0u8; 64 * 1024];
+    let mut buf = vec![0u8; 256 * 1024];
     let mut total = 0u64;
     loop {
         let n = f.read(&mut buf)?;
@@ -490,8 +493,13 @@ fn extract_zip(source: &Path, dest_root: &Path, limits: &Limits) -> Result<Extra
     // Pass 2: stream accepted entries into the work directory with caps.
     let mut files = BTreeMap::new();
     let mut total_written = 0u64;
+    let mut info_cursor = 0usize;
+    let mut buf = vec![0u8; 256 * 1024];
     for idx in &screening.accepted_indices {
-        let Some(info) = infos.iter().find(|e| e.index == *idx) else {
+        while info_cursor < infos.len() && infos[info_cursor].index < *idx {
+            info_cursor += 1;
+        }
+        let Some(info) = infos.get(info_cursor).filter(|e| e.index == *idx) else {
             continue;
         };
         let mut entry = match archive.by_index(*idx) {
@@ -530,7 +538,6 @@ fn extract_zip(source: &Path, dest_root: &Path, limits: &Limits) -> Result<Extra
         let mut written = 0u64;
         let mut too_big = false;
         let mut io_err = None;
-        let mut buf = [0u8; 64 * 1024];
         loop {
             let n = match entry.read(&mut buf) {
                 Ok(n) => n,
@@ -1500,13 +1507,24 @@ pub fn verify_input(source: &Path, dest_root: &Path, limits: &Limits) -> Result<
 
     if md.is_file() {
         source_kind = SourceKind::Zip;
-        zip_sha = Some(sha256_file(source)?.1);
+        fs::create_dir_all(dest_root)
+            .with_context(|| format!("create work directory {}", dest_root.display()))?;
+        // Hash the archive while extracting it: both passes are read-only and
+        // independent, and overlapping hides the full-archive SHA-256 read on
+        // multi-GB inputs. Results (and error precedence) are unchanged.
+        let (sha_res, extracted_res) = std::thread::scope(|scope| {
+            let sha_handle = scope.spawn(|| sha256_file(source));
+            let extracted = extract_zip(source, dest_root, limits);
+            let sha = sha_handle
+                .join()
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("archive hashing thread panicked")));
+            (sha, extracted)
+        });
+        zip_sha = Some(sha_res?.1);
         let (sib, sib_err) = check_sibling_sha256(source, zip_sha.as_deref().unwrap_or(""));
         sibling = Some(sib);
         sibling_error = sib_err;
-        fs::create_dir_all(dest_root)
-            .with_context(|| format!("create work directory {}", dest_root.display()))?;
-        let extracted = extract_zip(source, dest_root, limits)
+        let extracted = extracted_res
             .with_context(|| format!("extract ZIP {}", source.display()))?;
         work_dir = dest_root.to_path_buf();
         manifest_first = extracted.manifest_first;

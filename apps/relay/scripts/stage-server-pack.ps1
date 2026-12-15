@@ -4,7 +4,7 @@
 
 .DESCRIPTION
   Copies the source-only mod directories into apps/relay/dist/server-pack/mods:
-    - apps/recorder/mods/miniagi_agent
+    - apps/recorder/mods/miniagi_agent (canonical source of truth)
     - apps/recorder/mods/miniagi_bridge
     - apps/relay/mods/ferncove_observer
   Writes VERSION.json and SHA256SUMS.txt.  Copies no tokens, credentials, worlds,
@@ -15,10 +15,14 @@
 #>
 param(
     [string]$AgentModsDir = "",
-    [string]$OutDir = ""
+    [string]$OutDir = "",
+    [string]$Release = "0.1.0"
 )
 
 $ErrorActionPreference = "Stop"
+if ($Release -notmatch '^[0-9A-Za-z][0-9A-Za-z._-]*$') {
+    throw "invalid -Release '$Release' (use letters, digits, dot, dash or underscore; start with a letter or digit)"
+}
 
 $relayRoot = Split-Path -Parent $PSScriptRoot
 $apps = Split-Path -Parent $relayRoot
@@ -72,7 +76,7 @@ foreach ($src in $sources) {
 
 $versionDoc = [ordered]@{
     name        = "ferncove-relay-server-pack"
-    version     = "0.1.0"
+    version     = $Release
     protocol    = 1
     obs_schema  = 2
     created_utc = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")

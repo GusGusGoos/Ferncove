@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use chrono::{DateTime, Utc};
@@ -38,20 +39,63 @@ pub fn new_player_name() -> String {
     format!("pilot-{}", &s[..6])
 }
 
+static ATOMIC_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+pub fn is_safe_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// A take directory stored relative to the world directory, always under
+/// `recordings/<player>/<take>/...`, with no absolute or parent components.
+pub fn is_safe_take_dir(rel: &str) -> bool {
+    let norm = rel.replace('\\', "/");
+    if norm.contains(':') {
+        return false;
+    }
+    let mut parts = norm.split('/');
+    if parts.next() != Some("recordings") {
+        return false;
+    }
+    let mut depth = 0usize;
+    for part in parts {
+        if part.is_empty() || part == "." || part == ".." {
+            return false;
+        }
+        depth += 1;
+    }
+    depth >= 2
+}
+
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let tmp = path.with_extension(format!(
-        "{}.tmp",
-        path.extension().and_then(|s| s.to_str()).unwrap_or("json")
+    let name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("ferncove");
+    let unique = ATOMIC_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_file_name(format!(
+        ".{name}.{}.{unique}.tmp",
+        std::process::id()
     ));
-    fs::write(&tmp, bytes)?;
-    // Windows rename does not replace an existing file.
-    if path.exists() {
-        fs::remove_file(path)?;
+    let result = (|| -> io::Result<()> {
+        let mut f = fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        drop(f);
+        // std::fs::rename maps to MoveFileExW(REPLACE_EXISTING) on Windows
+        // and rename(2) on Unix, so the destination is replaced atomically.
+        fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
     }
-    fs::rename(&tmp, path)
+    result
 }
 
 pub fn atomic_write_json<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
@@ -122,7 +166,7 @@ impl Profile {
             if profile.contributor_id.is_empty() {
                 profile.contributor_id = new_uuid();
             }
-            if profile.player_name.is_empty() {
+            if !is_safe_id(&profile.player_name) {
                 profile.player_name = new_player_name();
             }
             return Ok(profile);
@@ -285,6 +329,9 @@ impl Default for SessionRecord {
 
 impl SessionRecord {
     pub fn save(&self, data_dir: &Path) -> anyhow::Result<()> {
+        if !is_safe_id(&self.session_id) {
+            anyhow::bail!("invalid session id: {:?}", self.session_id);
+        }
         let dir = data_dir.join("sessions");
         fs::create_dir_all(&dir)?;
         atomic_write_json(&dir.join(format!("{}.json", self.session_id)), self)?;
@@ -304,7 +351,25 @@ impl SessionRecord {
                 continue;
             }
             match read_json::<SessionRecord>(&path) {
-                Ok(s) => out.push(s),
+                Ok(s) => {
+                    if !is_safe_id(&s.session_id) {
+                        eprintln!(
+                            "collector: skip {}: invalid session id",
+                            path.display()
+                        );
+                        continue;
+                    }
+                    if let Some(rel) = &s.take_dir {
+                        if !is_safe_take_dir(rel) {
+                            eprintln!(
+                                "collector: skip {}: unsafe take directory",
+                                path.display()
+                            );
+                            continue;
+                        }
+                    }
+                    out.push(s);
+                }
                 Err(e) => eprintln!("collector: skip {}: {e:#}", path.display()),
             }
         }
@@ -314,7 +379,10 @@ impl SessionRecord {
     }
 
     pub fn take_path(&self, world_dir: &Path) -> Option<std::path::PathBuf> {
-        self.take_dir.as_ref().map(|d| world_dir.join(d))
+        self.take_dir
+            .as_deref()
+            .filter(|d| is_safe_take_dir(d))
+            .map(|d| world_dir.join(d))
     }
 }
 
@@ -394,5 +462,92 @@ impl VersionManifest {
             );
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn temp_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "ferncove-model-{tag}-{}",
+            new_uuid()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn atomic_write_replaces_existing_file_and_cleans_temp() {
+        let dir = temp_dir("atomic");
+        let path = dir.join("profile.json");
+        atomic_write(&path, b"first").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "first");
+        atomic_write(&path, b"second").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "second");
+        let leftovers: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn safe_id_and_take_dir_validation() {
+        assert!(is_safe_id("ses_abc123"));
+        assert!(is_safe_id("w-1"));
+        assert!(!is_safe_id(""));
+        assert!(!is_safe_id("../profile"));
+        assert!(!is_safe_id("a/b"));
+        assert!(is_safe_take_dir("recordings/pilot-abc/take-1"));
+        assert!(is_safe_take_dir("recordings\\pilot-abc\\take-1"));
+        assert!(!is_safe_take_dir("recordings/../profile"));
+        assert!(!is_safe_take_dir("recordings/pilot"));
+        assert!(!is_safe_take_dir("C:/recordings/pilot/take"));
+        assert!(!is_safe_take_dir("/recordings/pilot/take"));
+        assert!(!is_safe_take_dir("other/pilot/take"));
+    }
+
+    #[test]
+    fn session_save_rejects_traversal_and_load_skips_invalid() {
+        let dir = temp_dir("sessions");
+        let mut bad = SessionRecord {
+            session_id: "../profile".into(),
+            ..SessionRecord::default()
+        };
+        assert!(bad.save(&dir).is_err());
+        bad.session_id = "ses_ok".into();
+        bad.take_dir = Some("../outside".into());
+        bad.save(&dir).unwrap();
+        // A traversal take_dir is not allowed to resolve.
+        assert!(bad.take_path(&dir).is_none());
+        // load_all skips a record whose take_dir is unsafe.
+        let loaded = SessionRecord::load_all(&dir).unwrap();
+        assert!(loaded.is_empty());
+        bad.take_dir = Some("recordings/pilot-abc/take-1".into());
+        bad.save(&dir).unwrap();
+        let loaded = SessionRecord::load_all(&dir).unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].session_id, "ses_ok");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn version_manifest_rejects_wrong_schema_or_versions() {
+        let good = VersionManifest::expected("0.1.0");
+        assert!(good.validate_versions().is_ok());
+        let mut bad = good.clone();
+        bad.recorder_schema = 1;
+        assert!(bad.validate_versions().is_err());
+        let mut bad = good;
+        bad.collector_protocol = 2;
+        assert!(bad.validate_versions().is_err());
+        let value = json!({"format": 1});
+        let parsed: VersionManifest = serde_json::from_value(value).unwrap();
+        assert!(parsed.validate_versions().is_err());
     }
 }

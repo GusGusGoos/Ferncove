@@ -9,9 +9,10 @@ use anyhow::Result;
 use eframe::egui;
 
 use crate::brand;
-use crate::bundle::CheckStatus;
+use crate::bundle::{CheckStatus, Limits};
 use crate::ledger::{self, Decision, DecisionRequest, LedgerEntry, ReviewState};
 use crate::scan::{self, Eligibility, ScanOutcome};
+use crate::validate::MAX_LINE_BYTES;
 use crate::view::{PreviewFrame, ENTITY_PALETTE, MISS_RGB, VIEW_H, VIEW_W};
 
 fn c_pass() -> egui::Color32 {
@@ -171,6 +172,9 @@ impl ReviewerApp {
         }
         self.scanning = true;
         self.message = None;
+        // Drop any previous outcome so decisions cannot run against a stale
+        // scan while this one is in flight or if it fails.
+        self.outcome = None;
         let (tx, rx) = mpsc::channel::<ScanMsg>();
         let ctx2 = ctx.clone();
         let sd = self.state_dir.clone();
@@ -213,12 +217,19 @@ impl ReviewerApp {
             Ok(Err(e)) => {
                 self.scan_rx = None;
                 self.scanning = false;
+                self.outcome = None;
                 self.message = Some((false, format!("Scan failed: {e}")));
             }
             Err(TryRecvError::Empty) => {}
             Err(TryRecvError::Disconnected) => {
                 self.scan_rx = None;
                 self.scanning = false;
+                self.outcome = None;
+                self.message = Some((
+                    false,
+                    "Scan stopped unexpectedly (worker disconnected); no fresh scan is loaded."
+                        .to_string(),
+                ));
             }
         }
     }
@@ -243,23 +254,40 @@ impl ReviewerApp {
     }
 
     fn reload_ledger(&mut self) {
+        // A reloaded ledger may change duplicate/leakage context, so require a
+        // fresh scan before decisions are enabled again.
+        self.outcome = None;
         match ReviewState::load(&self.state_dir) {
             Ok(s) => {
                 self.state = s;
                 self.state_error = None;
+                self.frame_idx = 0;
                 if let Some(k) = self.selected_key.clone() {
                     self.load_note_fields(&k);
                 }
+                self.message = None;
             }
             Err(e) => self.state_error = Some(format!("{e:#}")),
         }
     }
 
     fn record_decision(&mut self, decision: Decision) {
+        if self.scanning {
+            self.message = Some((false, "Please wait for the scan to finish.".to_string()));
+            return;
+        }
+        if let Some(err) = &self.state_error {
+            self.message = Some((false, format!("Ledger error: {err}")));
+            return;
+        }
         let Some(key) = self.selected_key.clone() else {
             return;
         };
         let Some(outcome) = &self.outcome else {
+            self.message = Some((
+                false,
+                "No fresh scan is loaded; re-scan the source before deciding.".to_string(),
+            ));
             return;
         };
         if outcome.report.entry_key != key {
@@ -276,6 +304,7 @@ impl ReviewerApp {
         match ledger::decide(&self.state_dir, &key, &req, &eligibility) {
             Ok(done) => {
                 self.state = done.state;
+                self.load_note_fields(&key);
                 let msg = if let Some(p) = &done.accepted_copy_path {
                     format!("Accepted; original copied to {}", p.display())
                 } else if let Some(c) = self
@@ -358,8 +387,7 @@ impl ReviewerApp {
                 ui.label(egui::RichText::new("Recent bundles").strong());
                 ui.small("Ledger: review-state.json + decisions.jsonl");
                 ui.separator();
-                let entries: Vec<LedgerEntry> =
-                    self.state.sorted_entries().into_iter().cloned().collect();
+                let entries: Vec<&LedgerEntry> = self.state.sorted_entries();
                 let selected = self.selected_key.clone();
                 let mut select: Option<String> = None;
                 let mut rescan: Option<PathBuf> = None;
@@ -396,6 +424,11 @@ impl ReviewerApp {
                                 .map(|s| if s.accept_eligible { "eligible" } else { "blocked" })
                                 .unwrap_or("no scan");
                             let rows = e.stats.as_ref().map(|s| s.rows).unwrap_or(0);
+                            let alerts = e
+                                .stats
+                                .as_ref()
+                                .map(|s| s.quality_alerts)
+                                .unwrap_or(0);
                             ui.horizontal(|ui| {
                                 ui.add_space(4.0);
                                 ui.colored_label(decision_color(e.decision), "●");
@@ -404,6 +437,15 @@ impl ReviewerApp {
                                     truncate_mid(e.bundle_id.as_deref().unwrap_or("no bundle id"), 14)
                                 ));
                             });
+                            if alerts > 0 {
+                                ui.horizontal(|ui| {
+                                    ui.add_space(4.0);
+                                    ui.colored_label(
+                                        c_warn(),
+                                        format!("{alerts} quality alert(s) (advisory)"),
+                                    );
+                                });
+                            }
                             ui.add_space(2.0);
                         }
                     });
@@ -433,6 +475,7 @@ impl ReviewerApp {
                         }
                     }
                 }
+                drop(entries);
                 if let Some(k) = select {
                     self.select_entry(&k);
                 }
@@ -443,25 +486,33 @@ impl ReviewerApp {
     }
 
     fn bottom_panel(&mut self, ctx: &egui::Context) {
+        let selected = self.selected_key.clone();
+        let entry_info: Option<(Decision, usize)> = selected
+            .as_ref()
+            .and_then(|k| self.state.entries.get(k))
+            .map(|e| {
+                (
+                    e.decision,
+                    e.stats.as_ref().map(|s| s.quality_alerts).unwrap_or(0),
+                )
+            });
+        let fresh_elig: Option<Eligibility> = self
+            .outcome
+            .as_ref()
+            .filter(|o| selected.as_deref() == Some(o.report.entry_key.as_str()))
+            .map(|o| o.report.eligibility.clone());
+        let scanning = self.scanning;
+        let ledger_error = self.state_error.is_some();
+        let can_decide = !scanning && !ledger_error && fresh_elig.is_some();
+        let can_accept =
+            can_decide && fresh_elig.as_ref().map(|e| e.accept_eligible).unwrap_or(false);
         egui::TopBottomPanel::bottom("decision_panel").show(ctx, |ui| {
             ui.add_space(3.0);
-            let selected = self.selected_key.clone();
-            let entry = selected
-                .as_ref()
-                .and_then(|k| self.state.entries.get(k))
-                .cloned();
-            let fresh = self.outcome.as_ref().filter(|o| {
-                selected.as_deref() == Some(o.report.entry_key.as_str())
-            });
-            let elig: Option<Eligibility> = fresh.map(|o| o.report.eligibility.clone());
-            let can_decide = elig.is_some();
-            let can_accept = elig.as_ref().map(|e| e.accept_eligible).unwrap_or(false);
-
-            match (&entry, &elig) {
-                (Some(e), Some(el)) => {
+            match (&entry_info, &fresh_elig) {
+                (Some((decision, alerts)), Some(el)) => {
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new("Decision:").strong());
-                        ui.colored_label(decision_color(e.decision), e.decision.label());
+                        ui.colored_label(decision_color(*decision), decision.label());
                         if el.accept_eligible {
                             ui.colored_label(c_pass(), "READY TO ACCEPT");
                         } else {
@@ -470,16 +521,28 @@ impl ReviewerApp {
                                 format!("BLOCKED ({} reason(s))", el.blockers.len()),
                             );
                         }
+                        if *alerts > 0 {
+                            ui.colored_label(
+                                c_warn(),
+                                format!("{alerts} quality alert(s) (advisory, not blockers)"),
+                            );
+                        }
                     });
                 }
-                (Some(e), None) => {
+                (Some((decision, alerts)), None) => {
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new("Decision:").strong());
-                        ui.colored_label(decision_color(e.decision), e.decision.label());
+                        ui.colored_label(decision_color(*decision), decision.label());
                         ui.colored_label(
                             c_warn(),
                             "No fresh scan for this entry — re-scan the source to enable decisions.",
                         );
+                        if *alerts > 0 {
+                            ui.colored_label(
+                                c_warn(),
+                                format!("{alerts} quality alert(s) (advisory)"),
+                            );
+                        }
                     });
                 }
                 _ => {
@@ -489,27 +552,34 @@ impl ReviewerApp {
 
             ui.horizontal(|ui| {
                 ui.label("Note:");
-                ui.add(
+                ui.add_enabled(
+                    can_decide,
                     egui::TextEdit::singleline(&mut self.note)
                         .hint_text("local note (never uploaded)")
                         .desired_width(250.0),
                 );
                 ui.label("Tags:");
-                ui.add(
+                ui.add_enabled(
+                    can_decide,
                     egui::TextEdit::singleline(&mut self.tags_text)
                         .hint_text("comma,separated")
                         .desired_width(110.0),
                 );
-                let mut group = self.group;
-                egui::ComboBox::from_id_salt("group_combo")
-                    .selected_text(format!("Group: {}", group.label()))
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut group, GroupChoice::None, "none");
-                        ui.selectable_value(&mut group, GroupChoice::Train, "train");
-                        ui.selectable_value(&mut group, GroupChoice::Eval, "eval");
-                    });
-                self.group = group;
-                ui.checkbox(&mut self.accept_copy, "Copy original to accepted/");
+                ui.add_enabled_ui(can_decide, |ui| {
+                    let mut group = self.group;
+                    egui::ComboBox::from_id_salt("group_combo")
+                        .selected_text(format!("Group: {}", group.label()))
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut group, GroupChoice::None, "none");
+                            ui.selectable_value(&mut group, GroupChoice::Train, "train");
+                            ui.selectable_value(&mut group, GroupChoice::Eval, "eval");
+                        });
+                    self.group = group;
+                });
+                ui.add_enabled(
+                    can_decide,
+                    egui::Checkbox::new(&mut self.accept_copy, "Copy original to accepted/"),
+                );
             });
             ui.horizontal(|ui| {
                 let accept = ui
@@ -532,8 +602,13 @@ impl ReviewerApp {
                     ui.colored_label(color, short(msg, 90));
                 }
             });
+            if scanning {
+                ui.small("Decision controls are disabled while a scan is running.");
+            } else if ledger_error {
+                ui.small("Decision controls are disabled until the ledger error is resolved.");
+            }
             if can_decide && !can_accept {
-                if let Some(el) = &elig {
+                if let Some(el) = &fresh_elig {
                     ui.small(format!("Accept disabled: {}", short(&el.blockers.join("; "), 180)));
                 }
             }
@@ -545,36 +620,38 @@ impl ReviewerApp {
     }
 
     fn central_panel(&mut self, ctx: &egui::Context) {
+        let scanning = self.scanning;
+        let selected = self.selected_key.clone();
+        let mut frame_idx = self.frame_idx;
         egui::CentralPanel::default().show(ctx, |ui| {
             egui::ScrollArea::vertical()
                 .id_salt("central_scroll")
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    if self.scanning {
+                    if scanning {
                         ui.horizontal(|ui| {
                             ui.spinner();
                             ui.label("Scanning bundle: safe extraction, hash verification, independent validation, leak scan…");
                         });
                         ui.separator();
                     }
-                    let selected = self.selected_key.clone();
-                    let outcome = self
-                        .outcome
-                        .clone()
-                        .filter(|o| selected.as_deref() == Some(o.report.entry_key.as_str()));
-                    if let Some(o) = &outcome {
-                        let mut fi = self.frame_idx;
-                        render_scan(ui, o, &mut fi);
-                        self.frame_idx = fi;
+                    let outcome = self.outcome.as_ref().filter(|o| {
+                        selected.as_deref() == Some(o.report.entry_key.as_str())
+                    });
+                    if let Some(o) = outcome {
+                        render_scan(ui, o, &mut frame_idx);
                     } else if let Some(k) = &selected {
-                        if let Some(e) = self.state.entries.get(k).cloned() {
-                            render_ledger_entry(ui, &e, &self.state_dir);
+                        if let Some(e) = self.state.entries.get(k) {
+                            render_ledger_entry(ui, e, &self.state_dir);
+                        } else {
+                            render_welcome(ui);
                         }
                     } else {
                         render_welcome(ui);
                     }
                 });
         });
+        self.frame_idx = frame_idx;
     }
 }
 
@@ -604,7 +681,7 @@ fn render_welcome(ui: &mut egui::Ui) {
         "1. Safe open: allowlisted paths only, strict entry/size caps, ZIP extracted to the reviewer cache only.",
         "2. Manifest verification: format + version, bundle_id/take_uid, every listed file's bytes + SHA-256, no missing or extra files, consent/license text hash, optional sibling .sha256.",
         "3. Independent validation: streams take/meta.json and take/NNNNNN.jsonl; schema-2 rows, tick order, action ranges + control agreement, slot alignment, 48x27 rle2_v1 view contract, vox16, and agreement with validation/report.json + manifest summaries.",
-        "4. Leak scan: Windows paths, display-name/player leftovers, note/task/goal fields, wall-clock \"t\", player: entity names, display-name-looking metadata.",
+        "4. Leak scan: Windows paths, display-name/player leftovers, note/task/goal fields, wall-clock \"t\", player: entity names and display-name-looking metadata across manifest, take metadata, notices, validation report and shards.",
         "5. Ledger: bundle SHA-256 / bundle_id / take_uid / contributor / shard hashes dedup and train-vs-eval contributor conflicts.",
         "6. Decisions: pending, accepted, rejected, needs follow-up; optional local note/tags; optional accepted copy in the state folder.",
     ] {
@@ -614,7 +691,14 @@ fn render_welcome(ui: &mut egui::Ui) {
     ui.label(egui::RichText::new(brand::VIEW_LABEL).strong());
     ui.small("Eye frames are decoded from the 48x27 semantic RLE view and drawn as coloured cells. This is a coarse block/entity/distance grid, not a screenshot and not pixels from the player's screen.");
     ui.add_space(6.0);
-    ui.small("Safety caps: max 2000 entries, max 2 GiB uncompressed total, max 1 GiB per file, max 1 MiB per JSONL line. Not a legal certification; acceptance is a reviewer judgement aided by automated checks.");
+    let limits = Limits::default();
+    ui.small(format!(
+        "Safety caps: max {} entries, max {} GiB uncompressed total, max {} GiB per file, max {} MiB per JSONL line. Not a legal certification; acceptance is a reviewer judgement aided by automated checks.",
+        limits.max_entries,
+        limits.max_total_uncompressed / (1024 * 1024 * 1024),
+        limits.max_single_file / (1024 * 1024 * 1024),
+        MAX_LINE_BYTES / (1024 * 1024)
+    ));
 }
 
 fn render_ledger_entry(ui: &mut egui::Ui, e: &LedgerEntry, state_dir: &Path) {
@@ -681,8 +765,12 @@ fn render_ledger_entry(ui: &mut egui::Ui, e: &LedgerEntry, state_dir: &Path) {
                     ui,
                     "Findings",
                     &format!(
-                        "{} critical leak(s) · {} validation error(s) · {} warning(s) · {} duplicate blocker(s)",
-                        s.critical_leaks, s.validation_errors, s.validation_warnings, s.duplicate_blockers
+                        "{} critical leak(s) · {} validation error(s) · {} warning(s) · {} duplicate blocker(s) · {} quality alert(s) (advisory)",
+                        s.critical_leaks,
+                        s.validation_errors,
+                        s.validation_warnings,
+                        s.duplicate_blockers,
+                        s.quality_alerts
                     ),
                 );
             }
@@ -726,6 +814,7 @@ fn render_scan(ui: &mut egui::Ui, o: &ScanOutcome, frame_idx: &mut usize) {
             ui.colored_label(c_fail(), format!("• {b}"));
         }
     }
+    ui.small("Eligibility is a gate result, not an automatic decision: review the checklist, then record accept/reject/follow-up/pending with an optional local note and tags below. Warnings and advisory quality alerts never block acceptance.");
     ui.add_space(4.0);
 
     // ---- identity / digest summary ----
@@ -784,6 +873,37 @@ fn render_scan(ui: &mut egui::Ui, o: &ScanOutcome, frame_idx: &mut usize) {
         ui.small(format!("      {}", short(&c.detail, 150)));
     }
     ui.add_space(4.0);
+
+    // ---- gameplay quality signals (advisory only) ----
+    let q = &r.validation.quality_signals;
+    ui.add_space(4.0);
+    ui.label(
+        egui::RichText::new("Gameplay quality signals (advisory only — never block acceptance)")
+            .strong(),
+    );
+    ui.small(format!(
+        "deaths: {} dead row(s) / {} transition(s) · idle: {} row(s), longest run {} · actions: {} change(s), longest same-action run {} of {} valid-action row(s) · yaw reversals {} · position jumps {} · dimension changes {}",
+        q.dead_rows,
+        q.death_events,
+        q.idle_rows,
+        q.longest_idle_run,
+        q.action_change_rows,
+        q.longest_same_action_run,
+        r.validation.action_dist.total(),
+        q.yaw_reversals,
+        q.position_jumps,
+        q.dimension_changes
+    ));
+    if q.alerts.is_empty() {
+        ui.colored_label(c_pass(), "No heuristic quality alerts.");
+    } else {
+        for a in &q.alerts {
+            ui.colored_label(
+                c_warn(),
+                format!("• [{}] {}", a.code, short(&a.message, 160)),
+            );
+        }
+    }
 
     // ---- problems ----
     let ver_errors = &r.verification.errors;
@@ -854,7 +974,7 @@ fn render_scan(ui: &mut egui::Ui, o: &ScanOutcome, frame_idx: &mut usize) {
         .strong(),
     );
     if r.leaks.findings.is_empty() {
-        ui.colored_label(c_pass(), "No leak patterns found in manifest, take metadata or shards.");
+        ui.colored_label(c_pass(), "No leak patterns found in bundle files.");
     } else {
         for f in &r.leaks.findings {
             let color = match f.severity {
@@ -886,7 +1006,7 @@ fn render_scan(ui: &mut egui::Ui, o: &ScanOutcome, frame_idx: &mut usize) {
     // ---- dedup ----
     ui.label(egui::RichText::new("Duplicate / train-eval leakage awareness").strong());
     if r.dedup.duplicates.is_empty() {
-        ui.colored_label(c_pass(), "No duplicate bundle_id, ZIP hash, take_uid, shard hash or contributor group conflict.");
+        ui.colored_label(c_pass(), "No duplicate bundle_id, ZIP hash, take_uid, shard hash or contributor group conflict against active ledger entries (rejected entries do not block).");
     } else {
         for d in &r.dedup.duplicates {
             ui.colored_label(c_fail(), format!("• {} — {}", d.kind, short(&d.detail, 130)));

@@ -40,7 +40,7 @@ enum Command {
     Join(JoinArgs),
     /// Long-poll a stream and mirror validated state to state.json.
     Observe(ObserveArgs),
-    /// Loopback/dev helper: publish one raw state JSON snapshot.
+    /// Dev helper (intended for loopback testing): publish one raw state JSON snapshot.
     Publish(PublishArgs),
 }
 
@@ -58,7 +58,7 @@ struct ServeArgs {
     /// TLS private key PEM (PKCS#8, PKCS#1 or SEC1).
     #[arg(long)]
     key: Option<PathBuf>,
-    /// Explicitly allow plaintext HTTP (even on non-loopback binds).
+    /// Explicitly allow plaintext HTTP (even on non-loopback binds); conflicts with --cert/--key.
     #[arg(long)]
     loopback_http: bool,
 }
@@ -112,13 +112,13 @@ struct ObserveArgs {
     /// Output mirror path, typically <run>/state.json.
     #[arg(long)]
     state_out: PathBuf,
-    /// Long-poll wait in milliseconds (0..=20000).
+    /// Long-poll wait in milliseconds (1..=20000 for continuous mode; 0 allowed with --once).
     #[arg(long, default_value_t = DEFAULT_WAIT_MS)]
     wait_ms: u64,
-    /// Write the minimal disconnected state after this many ms without a valid observation.
+    /// Write the minimal disconnected state after this many ms without a valid observation (> 0).
     #[arg(long, default_value_t = 10_000)]
     stale_ms: u64,
-    /// Poll once, write state.json and exit (0 if a valid snapshot was mirrored).
+    /// Poll once, write state.json and exit (0 = valid snapshot mirrored, 1 = disconnected written).
     #[arg(long)]
     once: bool,
 }
@@ -154,7 +154,7 @@ fn run() -> Result<()> {
                 StreamCommand::Create { label, player } => {
                     let bundle = app
                         .create_stream(&label, &player)
-                        .map_err(|e| anyhow!("create stream failed: {e:?}"))?;
+                        .map_err(|e| anyhow!("create stream failed: {e}"))?;
                     println!("{}", serde_json::to_string_pretty(&bundle)?);
                     eprintln!(
                         "stream created: save publish_token and join_token now; only hashes are stored"
@@ -164,14 +164,14 @@ fn run() -> Result<()> {
                 StreamCommand::List => {
                     let list = app
                         .list_streams()
-                        .map_err(|e| anyhow!("list streams failed: {e:?}"))?;
+                        .map_err(|e| anyhow!("list streams failed: {e}"))?;
                     println!("{}", serde_json::to_string_pretty(&list)?);
                     Ok(())
                 }
                 StreamCommand::Revoke { stream_id } => {
                     let ok = app
                         .revoke_stream(&stream_id)
-                        .map_err(|e| anyhow!("revoke failed: {e:?}"))?;
+                        .map_err(|e| anyhow!("revoke failed: {e}"))?;
                     if !ok {
                         bail!("stream not found");
                     }
@@ -265,6 +265,12 @@ fn cmd_serve(args: ServeArgs) -> Result<()> {
 fn cmd_observe(args: ObserveArgs) -> Result<()> {
     if args.wait_ms > MAX_WAIT_MS {
         bail!("--wait-ms must be <= {MAX_WAIT_MS}");
+    }
+    if args.stale_ms == 0 {
+        bail!("--stale-ms must be > 0");
+    }
+    if !args.once && args.wait_ms == 0 {
+        bail!("--wait-ms must be > 0 unless --once is used");
     }
     let _ = normalize_relay_url(&args.relay)?;
     let creds = load_credentials(&args.cred, &args.stream_id)?;

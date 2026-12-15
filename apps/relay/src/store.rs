@@ -7,15 +7,18 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const STATE_FILE_NAME: &str = "state.json";
+pub const STATE_LOCK_NAME: &str = ".state.lock";
 pub const STATE_VERSION: u32 = 1;
 pub const MAX_RETIRED_SESSIONS: usize = 1024;
 pub const MAX_RING_BATCHES: u32 = 8;
 pub const MAX_RING_BYTES: u64 = 1024 * 1024;
+const LOCK_STALE_AFTER: Duration = Duration::from_secs(10);
+const LOCK_WAIT_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct PersistedState {
@@ -176,6 +179,72 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     result
 }
 
+fn is_lock_contention(e: &std::io::Error) -> bool {
+    e.kind() == std::io::ErrorKind::AlreadyExists
+        || e.kind() == std::io::ErrorKind::PermissionDenied
+        || matches!(e.raw_os_error(), Some(5) | Some(32) | Some(33))
+}
+
+pub fn state_lock_path(state_dir: &Path) -> PathBuf {
+    state_dir.join(STATE_LOCK_NAME)
+}
+
+/// Cross-process lock held while a process reads, mutates and atomically
+/// rewrites `state.json`.  This closes the read-modify-write race between a
+/// running `serve` process and out-of-process `stream create/revoke` admin
+/// commands (for example, a revoke can no longer be silently overwritten by a
+/// batch that was validated concurrently).  The lock file is removed on drop;
+/// stale locks left by a crashed process are reclaimed after a short timeout.
+pub struct StateLock {
+    path: PathBuf,
+}
+
+impl Drop for StateLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+pub fn acquire_state_lock(state_dir: &Path) -> Result<StateLock> {
+    fs::create_dir_all(state_dir)
+        .with_context(|| format!("create state dir {}", state_dir.display()))?;
+    let path = state_lock_path(state_dir);
+    let deadline = Instant::now() + LOCK_WAIT_TIMEOUT;
+    let mut backoff_ms = 1u64;
+    loop {
+        match fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut f) => {
+                let _ = write!(f, "{}", std::process::id());
+                return Ok(StateLock { path });
+            }
+            Err(e) if is_lock_contention(&e) => {
+                // On Windows a lock file removed by its previous owner can
+                // briefly be in delete-pending state; CreateFile then fails
+                // with access denied/sharing violation rather than
+                // AlreadyExists.  Treat that as contention and retry.
+                let stale = fs::metadata(&path)
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|t| t.elapsed().ok())
+                    .map(|age| age > LOCK_STALE_AFTER)
+                    .unwrap_or(false);
+                if stale {
+                    let _ = fs::remove_file(&path);
+                    continue;
+                }
+                if Instant::now() >= deadline {
+                    bail!("timed out waiting for relay state lock {}", path.display());
+                }
+                std::thread::sleep(Duration::from_millis(backoff_ms));
+                backoff_ms = (backoff_ms * 2).min(10);
+            }
+            Err(e) => {
+                return Err(e).with_context(|| format!("create state lock {}", path.display()));
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -237,6 +306,42 @@ mod tests {
         let dir = temp_dir("corrupt");
         fs::write(state_path(&dir), b"{not json").unwrap();
         assert!(load_state(&dir).is_err());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn state_lock_is_exclusive_removed_on_drop_and_reacquirable() {
+        let dir = temp_dir("lock");
+        let lock = acquire_state_lock(&dir).unwrap();
+        let lock_path = state_lock_path(&dir);
+        assert!(lock_path.exists());
+        assert_eq!(
+            fs::read_to_string(&lock_path).unwrap(),
+            std::process::id().to_string()
+        );
+
+        // A competing acquirer must block until the holder drops the lock.
+        let waiter_dir = dir.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            let _lock = acquire_state_lock(&waiter_dir).unwrap();
+            tx.send(()).unwrap();
+        });
+        std::thread::sleep(Duration::from_millis(30));
+        assert!(rx.try_recv().is_err(), "lock was acquired while still held");
+        drop(lock);
+        rx.recv_timeout(Duration::from_secs(2))
+            .expect("waiter should acquire after drop");
+        handle.join().unwrap();
+        assert!(!lock_path.exists(), "lock file must be removed");
+
+        // The same directory can be locked again after release, and no
+        // extra files remain.
+        let lock = acquire_state_lock(&dir).unwrap();
+        drop(lock);
+        assert!(!lock_path.exists());
+        let entries: Vec<_> = fs::read_dir(&dir).unwrap().collect();
+        assert!(entries.is_empty(), "unexpected files: {entries:?}");
         fs::remove_dir_all(&dir).unwrap();
     }
 }

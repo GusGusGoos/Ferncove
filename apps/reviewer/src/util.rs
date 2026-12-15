@@ -23,7 +23,7 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 pub fn sha256_file(path: &Path) -> Result<(u64, String)> {
     let mut f = fs::File::open(path).with_context(|| format!("open {}", path.display()))?;
     let mut h = Sha256::new();
-    let mut buf = [0u8; 64 * 1024];
+    let mut buf = vec![0u8; 256 * 1024];
     let mut total = 0u64;
     loop {
         let n = f.read(&mut buf)?;
@@ -69,13 +69,25 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
         match fs::rename(&tmp, path) {
             Ok(()) => Ok(()),
             Err(first) => {
-                // Windows can refuse to replace an existing file; fall back to
-                // remove-then-rename. The new bytes are already on disk.
-                if path.exists() {
-                    fs::remove_file(path)?;
-                    fs::rename(&tmp, path).map_err(|_| first)
-                } else {
-                    Err(first)
+                // Windows can refuse to replace an existing file (for example
+                // while a scanner briefly holds it open). Never remove the old
+                // file before the replacement exists: move it aside to a
+                // backup, install the new file, then drop the backup. On
+                // failure restore the old file.
+                if !path.exists() {
+                    return Err(first);
+                }
+                let backup = parent.join(format!(".{name}.{}.bak", uuid::Uuid::new_v4().simple()));
+                fs::rename(path, &backup)?;
+                match fs::rename(&tmp, path) {
+                    Ok(()) => {
+                        let _ = fs::remove_file(&backup);
+                        Ok(())
+                    }
+                    Err(second) => {
+                        let _ = fs::rename(&backup, path);
+                        Err(second)
+                    }
                 }
             }
         }
@@ -101,8 +113,12 @@ pub fn read_capped_to_string(path: &Path, max_bytes: usize) -> Result<String> {
             max_bytes
         );
     }
+    // Strip a UTF-8 BOM in place so the decoded String is not copied again.
+    if buf.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        buf.drain(..3);
+    }
     let text = String::from_utf8(buf).with_context(|| format!("{} is not UTF-8", path.display()))?;
-    Ok(strip_bom(&text).to_string())
+    Ok(text)
 }
 
 pub fn strip_bom(s: &str) -> &str {

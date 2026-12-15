@@ -1,5 +1,5 @@
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -34,6 +34,50 @@ pub struct ExportOptions {
     pub consent_accepted_at: u64,
 }
 
+struct RemoveDirOnDrop {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl RemoveDirOnDrop {
+    fn new(path: PathBuf) -> Self {
+        Self { path, armed: true }
+    }
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for RemoveDirOnDrop {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+}
+
+struct RemoveFileOnDrop {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl RemoveFileOnDrop {
+    fn new(path: PathBuf) -> Self {
+        Self { path, armed: true }
+    }
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for RemoveFileOnDrop {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
 pub fn export_bundle(
     bundle: &BundlePaths,
     data: &DataPaths,
@@ -53,6 +97,24 @@ pub fn export_bundle(
     // Fail closed: never build a bundle from a stale or unverified summary.
     // The take is re-checked with the bundled validator immediately before
     // export, and the fresh summary is what goes into the manifest and report.
+    //
+    // Resolve one take_uid and one quality value up front and record them in
+    // the raw take metadata when legacy/manual recordings lack them. Every
+    // exported file then carries the same values, so Review's consistency
+    // checks agree with the validator even for empty-quality legacy takes.
+    let meta = crate::session::read_meta_value(take_dir);
+    let meta_quality = meta
+        .get("quality")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let pre_report = ValidationSummary {
+        quality: meta_quality,
+        ..ValidationSummary::default()
+    };
+    let (take_uid, quality) = export_identity(&meta, session, &pre_report);
+    let meta = write_export_identity_to_meta(take_dir, &meta, &take_uid, &quality)?;
+
     progress("Checking the recording", 0, 1);
     let fresh_report = crate::validate::run_check(bundle, take_dir)
         .context("re-check the recording before export")?;
@@ -61,30 +123,27 @@ pub fn export_bundle(
             "The recording did not pass the structural check when re-checked. Nothing was exported."
         );
     }
-    let fresh_summary = fresh_report.summary();
+    let mut fresh_summary = fresh_report.summary();
+    fresh_summary.quality = quality.clone();
     let report = &fresh_summary;
 
     let temp_root = data.tmp.join(format!("bundle-{bundle_id}"));
     if temp_root.exists() {
         fs::remove_dir_all(&temp_root)?;
     }
+    let mut temp_guard = RemoveDirOnDrop::new(temp_root.clone());
     fs::create_dir_all(temp_root.join("take"))?;
     fs::create_dir_all(temp_root.join("validation"))?;
     let mut files: Vec<Value> = Vec::new();
     let mut payload_bytes = 0u64;
 
     // Sanitized metadata: no player, note, wall-clock times or world id.
-    let meta = crate::session::read_meta_value(take_dir);
     let clean_meta = json!({
         "v": 2,
         "schema": 2,
-        "take": session.take_uid,
-        "take_uid": session.take_uid,
-        "quality": if report.quality.is_empty() {
-            if session.quality.is_empty() { "good" } else { session.quality.as_str() }
-        } else {
-            report.quality.as_str()
-        },
+        "take": take_uid,
+        "take_uid": take_uid,
+        "quality": quality,
         "quality_source": meta.get("quality_source").cloned().unwrap_or(Value::Null),
         "ticks": report.ticks,
         "dropped": report.dropped,
@@ -123,7 +182,8 @@ pub fn export_bundle(
         let name = shard.file_name().unwrap_or_default().to_string_lossy().to_string();
         let out_path = temp_root.join("take").join(&name);
         let rel = format!("take/{name}");
-        let (bytes, hash) = sanitize_shard(shard, &out_path)?;
+        let (bytes, hash) = sanitize_shard(shard, &out_path)
+            .with_context(|| format!("sanitize {}", shard.display()))?;
         files.push(json!({"path": rel, "bytes": bytes, "sha256": hash}));
         sanitized_take_bytes += bytes;
         payload_bytes += bytes;
@@ -133,7 +193,7 @@ pub fn export_bundle(
 
     let validation = json!({
         "passed": report.passed,
-        "quality": report.quality,
+        "quality": quality,
         "rows": report.rows,
         "ticks": report.ticks,
         "duration_s": report.duration_s,
@@ -246,8 +306,8 @@ pub fn export_bundle(
             "text_sha256": data_grant_sha256(),
         },
         "take": {
-            "take_uid": session.take_uid,
-            "quality": report.quality,
+            "take_uid": take_uid,
+            "quality": quality,
             "recovered": session.recovered,
             "duration_s": report.duration_s,
             "rows": report.rows,
@@ -299,10 +359,19 @@ pub fn export_bundle(
         n += 1;
     }
     let part = zip_path.with_extension("zip.part");
-    let file = fs::File::create(&part)?;
-    let mut zip = ZipWriter::new(file);
+    let mut part_guard = RemoveFileOnDrop::new(part.clone());
+    let file = fs::File::create(&part)
+        .with_context(|| format!("create {}", part.display()))?;
+    let buffered = BufWriter::with_capacity(256 * 1024, file);
+    let mut zip = ZipWriter::new(buffered);
     let opts_zip = SimpleFileOptions::default()
         .compression_method(CompressionMethod::Deflated)
+        .large_file(true);
+    // JSONL gameplay shards dominate bundle size; level 1 compresses them much
+    // faster than the default level while keeping the standard ZIP layout.
+    let opts_zip_fast = SimpleFileOptions::default()
+        .compression_method(CompressionMethod::Deflated)
+        .compression_level(Some(1))
         .large_file(true);
     // The manifest goes first so a recipient can inspect it before reading the
     // large data shards.
@@ -311,23 +380,44 @@ pub fn export_bundle(
     let mut paths = Vec::new();
     collect_files(&temp_root, &temp_root, &mut paths)?;
     paths.sort();
+    let mut zip_done = 0u64;
+    let zip_total = payload_bytes
+        .saturating_add(manifest_bytes.len() as u64)
+        .max(1);
+    progress("Writing the bundle", 0, zip_total);
     for p in paths {
         let rel = p.strip_prefix(&temp_root)?.to_string_lossy().replace('\\', "/");
-        zip.start_file(rel, opts_zip)?;
-        let mut f = fs::File::open(&p)?;
-        std::io::copy(&mut f, &mut zip)?;
+        let entry_opts = if rel.ends_with(".jsonl") {
+            opts_zip_fast
+        } else {
+            opts_zip
+        };
+        zip.start_file(&rel, entry_opts)?;
+        let f = fs::File::open(&p)
+            .with_context(|| format!("open {}", p.display()))?;
+        let file_len = f.metadata().map(|m| m.len()).unwrap_or(0);
+        let mut reader = BufReader::with_capacity(256 * 1024, f);
+        std::io::copy(&mut reader, &mut zip)?;
+        zip_done += file_len;
+        progress("Writing the bundle", zip_done, zip_total);
     }
-    let file = zip.finish()?;
+    let mut buffered = zip.finish()?;
+    buffered.flush()?;
+    let file = buffered
+        .into_inner()
+        .map_err(|e| e.into_error())?;
     file.sync_all()?;
     drop(file);
     let zip_hash = sha256_file(&part)?;
     fs::rename(&part, &zip_path)
         .with_context(|| format!("rename {} -> {}", part.display(), zip_path.display()))?;
+    part_guard.disarm();
     fs::write(
         zip_path.with_extension("zip.sha256"),
         format!("{zip_hash}  {name}\n"),
     )?;
     let _ = fs::remove_dir_all(&temp_root);
+    temp_guard.disarm();
     let bytes = fs::metadata(&zip_path)?.len();
     progress("Bundle ready", 1, 1);
     Ok(ExportResult {
@@ -337,6 +427,96 @@ pub fn export_bundle(
         bundle_id,
         validation: fresh_summary,
     })
+}
+
+/// Resolve the single take identity and quality string used by every file in
+/// an exported bundle. Legacy/manual takes may have an empty quality or no
+/// take_uid; exported bundles must always carry non-empty matching values.
+fn export_identity(
+    meta: &Value,
+    session: &SessionRecord,
+    report: &ValidationSummary,
+) -> (String, String) {
+    let take_uid = [
+        session.take_uid.trim(),
+        meta.get("take_uid")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim(),
+    ]
+    .into_iter()
+    .find(|s| !s.is_empty())
+    .map(str::to_string)
+    .unwrap_or_else(|| crate::model::new_id("take"));
+    let quality = [
+        report.quality.trim(),
+        session.quality.trim(),
+        meta.get("quality")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim(),
+    ]
+    .into_iter()
+    .find(|s| !s.is_empty())
+    .map(str::to_string)
+    .unwrap_or_else(|| "good".to_string());
+    (take_uid, quality)
+}
+
+/// Write the resolved take_uid/quality back into the raw take meta when it is
+/// missing or empty, so re-checks, recovery and re-exports see stable values.
+fn write_export_identity_to_meta(
+    take_dir: &Path,
+    meta: &Value,
+    take_uid: &str,
+    quality: &str,
+) -> Result<Value> {
+    let Some(obj) = meta.as_object() else {
+        return Ok(meta.clone());
+    };
+    let has_uid = obj
+        .get("take_uid")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .map(|s| !s.is_empty())
+        .unwrap_or(false);
+    let has_quality = obj
+        .get("quality")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .map(|s| !s.is_empty())
+        .unwrap_or(false);
+    let effective_uid = if has_uid {
+        obj.get("take_uid")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or(take_uid)
+    } else {
+        take_uid
+    };
+    let has_take = obj
+        .get("take")
+        .and_then(Value::as_str)
+        .map(|s| s == effective_uid)
+        .unwrap_or(false);
+    if has_uid && has_quality && has_take {
+        return Ok(meta.clone());
+    }
+    let mut updated = meta.clone();
+    if let Some(o) = updated.as_object_mut() {
+        if !has_uid {
+            o.insert("take_uid".into(), json!(effective_uid));
+        }
+        if !has_take {
+            o.insert("take".into(), json!(effective_uid));
+        }
+        if !has_quality {
+            o.insert("quality".into(), json!(quality));
+        }
+    }
+    crate::session::write_meta_value(take_dir, &updated)
+        .context("write normalized take_uid/quality to take/meta.json")?;
+    Ok(updated)
 }
 
 fn write_payload(
@@ -359,28 +539,36 @@ fn write_payload(
 
 fn sanitize_shard(src: &Path, dst: &Path) -> Result<(u64, String)> {
     let input = fs::File::open(src)?;
-    let mut reader = BufReader::new(input);
-    let mut out = fs::File::create(dst)?;
+    let mut reader = BufReader::with_capacity(256 * 1024, input);
+    let output = fs::File::create(dst)?;
+    let mut out = BufWriter::with_capacity(256 * 1024, output);
     let mut hasher = Sha256::new();
     let mut bytes = 0u64;
     let mut line = String::new();
+    let mut encoded = Vec::new();
+    let mut line_no = 0u64;
     loop {
         line.clear();
         if reader.read_line(&mut line)? == 0 {
             break;
         }
-        if line.trim().is_empty() {
+        line_no += 1;
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
             continue;
         }
-        let mut value: Value = serde_json::from_str(line.trim())?;
+        let mut value: Value = serde_json::from_str(trimmed)
+            .with_context(|| format!("parse line {line_no}"))?;
         sanitize_row(&mut value);
-        let mut encoded = serde_json::to_vec(&value)?;
+        encoded.clear();
+        serde_json::to_writer(&mut encoded, &value)?;
         encoded.push(b'\n');
         out.write_all(&encoded)?;
         hasher.update(&encoded);
         bytes += encoded.len() as u64;
     }
     out.flush()?;
+    drop(out);
     Ok((bytes, format!("{:x}", hasher.finalize())))
 }
 
@@ -514,6 +702,109 @@ mod tests {
         assert_eq!(row["tick"], json!(1));
         assert_eq!(row["br_target"]["name"], json!("player"));
         assert_eq!(row["view"]["entities"][0]["name"], json!("player"));
+    }
+
+    #[test]
+    fn export_identity_normalizes_empty_quality_and_legacy_take_uid() {
+        let meta = json!({});
+        let mut session = SessionRecord::default();
+        session.quality.clear();
+        session.take_uid.clear();
+        let report = ValidationSummary::default();
+        let (uid, quality) = export_identity(&meta, &session, &report);
+        assert!(uid.starts_with("take_"), "generated uid: {uid}");
+        assert_eq!(quality, "good");
+
+        // The default session value "untagged" is preserved, not rewritten.
+        let (uid2, quality2) = export_identity(&meta, &SessionRecord::default(), &report);
+        assert!(uid2.starts_with("take_"));
+        assert_eq!(quality2, "untagged");
+
+        let legacy = json!({"take_uid": "take_legacy_123", "quality": ""});
+        let mut session2 = SessionRecord::default();
+        session2.quality = "bad".into();
+        let (uid, quality) = export_identity(&legacy, &session2, &report);
+        assert_eq!(uid, "take_legacy_123");
+        assert_eq!(quality, "bad");
+
+        let dir = std::env::temp_dir().join(format!("ferncove-export-meta-{}", new_uuid()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("meta.json"), b"{\"schema\":2}").unwrap();
+        let updated = write_export_identity_to_meta(&dir, &json!({"schema": 2}), &uid, &quality)
+            .unwrap();
+        assert_eq!(updated["take_uid"], json!(uid));
+        assert_eq!(updated["take"], json!(uid));
+        assert_eq!(updated["quality"], json!(quality));
+        let reread = crate::session::read_meta_value(&dir);
+        assert_eq!(reread["take_uid"], json!(uid));
+        assert_eq!(reread["take"], json!(uid));
+        assert_eq!(reread["quality"], json!(quality));
+        // A complete meta is left untouched.
+        let same = write_export_identity_to_meta(&dir, &updated, "other_uid", "good").unwrap();
+        assert_eq!(same["take_uid"], json!(uid));
+        assert_eq!(same["take"], json!(uid));
+        assert_eq!(same["quality"], json!(quality));
+        // Legacy meta whose `take` was the local folder name is normalized.
+        let legacy_meta = json!({"schema": 2, "take": "20261215-120000-1234", "take_uid": uid, "quality": "good"});
+        let fixed = write_export_identity_to_meta(&dir, &legacy_meta, "unused", "good").unwrap();
+        assert_eq!(fixed["take"], json!(uid));
+        assert_eq!(fixed["take_uid"], json!(uid));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cleanup_guards_remove_artifacts_only_while_armed() {
+        let dir = std::env::temp_dir().join(format!("ferncove-guard-test-{}", new_uuid()));
+        let sub = dir.join("tmp-bundle");
+        fs::create_dir_all(&sub).unwrap();
+        fs::write(sub.join("secret.jsonl"), b"{}").unwrap();
+        {
+            let _guard = RemoveDirOnDrop::new(sub.clone());
+        }
+        assert!(!sub.exists());
+        fs::create_dir_all(&sub).unwrap();
+        fs::write(sub.join("keep"), b"x").unwrap();
+        {
+            let mut guard = RemoveDirOnDrop::new(sub.clone());
+            guard.disarm();
+        }
+        assert!(sub.exists());
+
+        let file = dir.join("bundle.zip.part");
+        fs::write(&file, b"partial").unwrap();
+        {
+            let _guard = RemoveFileOnDrop::new(file.clone());
+        }
+        assert!(!file.exists());
+        fs::write(&file, b"partial").unwrap();
+        {
+            let mut guard = RemoveFileOnDrop::new(file.clone());
+            guard.disarm();
+        }
+        assert!(file.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sanitize_shard_handles_crlf_and_blank_lines_like_before() {
+        let dir = std::env::temp_dir().join(format!("ferncove-export-test-{}", new_uuid()));
+        fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("000001.jsonl");
+        let dst = dir.join("clean.jsonl");
+        fs::write(
+            &src,
+            b"  \r\n{\"tick\":1,\"name\":\"Alice\"}\r\n\n{\"tick\":2,\"t\":5}\r\n",
+        )
+        .unwrap();
+        let (bytes, hash) = sanitize_shard(&src, &dst).unwrap();
+        let out = fs::read(&dst).unwrap();
+        assert_eq!(
+            String::from_utf8(out.clone()).unwrap(),
+            "{\"tick\":1}\n{\"tick\":2}\n"
+        );
+        assert_eq!(bytes, out.len() as u64);
+        assert_eq!(hash, format!("{:x}", Sha256::digest(&out)));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

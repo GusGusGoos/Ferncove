@@ -81,10 +81,15 @@ pub struct DecodedView {
     pub max_q: i64,
 }
 
-/// Decode and validate a strict 48x27 `rle2_v1` view object.
-///
-/// Error strings are bounded and never echo large payloads.
-pub fn decode_view_rle(view: &Value) -> Result<DecodedView, String> {
+struct ViewHeader<'a> {
+    tick: u64,
+    range: f64,
+    max_q: i64,
+    entities_arr: Option<&'a [Value]>,
+    entity_count: usize,
+}
+
+fn parse_view_header<'a>(view: &'a Value) -> Result<ViewHeader<'a>, String> {
     let obj = view
         .as_object()
         .ok_or_else(|| "view is not a JSON object".to_string())?;
@@ -110,8 +115,17 @@ pub fn decode_view_rle(view: &Value) -> Result<DecodedView, String> {
         .get("dim")
         .and_then(Value::as_array)
         .ok_or_else(|| "view dim is missing".to_string())?;
-    let dims: Vec<u64> = dim.iter().filter_map(Value::as_u64).collect();
-    if dim.len() != 2 || dims.len() != 2 {
+    let mut dims = [0u64; 2];
+    let mut dim_ok = dim.len() == 2;
+    if dim_ok {
+        for (i, v) in dim.iter().enumerate() {
+            match v.as_u64() {
+                Some(n) => dims[i] = n,
+                None => dim_ok = false,
+            }
+        }
+    }
+    if !dim_ok {
         return Err("view dim is not a pair of unsigned integers".to_string());
     }
     if dims != [VIEW_W as u64, VIEW_H as u64] {
@@ -127,8 +141,17 @@ pub fn decode_view_rle(view: &Value) -> Result<DecodedView, String> {
         .get("center")
         .and_then(Value::as_array)
         .ok_or_else(|| "view center is missing".to_string())?;
-    let centers: Vec<u64> = center.iter().filter_map(Value::as_u64).collect();
-    if center.len() != 2 || centers.len() != 2 {
+    let mut centers = [0u64; 2];
+    let mut center_ok = center.len() == 2;
+    if center_ok {
+        for (i, v) in center.iter().enumerate() {
+            match v.as_u64() {
+                Some(n) => centers[i] = n,
+                None => center_ok = false,
+            }
+        }
+    }
+    if !center_ok {
         return Err("view center is not a pair of unsigned integers".to_string());
     }
     if centers != [VIEW_CENTER[0] as u64, VIEW_CENTER[1] as u64] {
@@ -150,38 +173,123 @@ pub fn decode_view_rle(view: &Value) -> Result<DecodedView, String> {
     }
 
     // Lua's JSON writer omits (or nulls) an empty entity table, so a frame
-    // with no entities legitimately has no `entities` key. The trainer's
-    // `View.entities` defaults the same way.
-    let mut entities = Vec::new();
-    match obj.get("entities") {
-        None | Some(Value::Null) => {}
+    // with no entities legitimately has no `entities` key. `View.entities`
+    // defaults the same way.
+    let entities_arr = match obj.get("entities") {
+        None | Some(Value::Null) => None,
         Some(entities_val) => {
-            let entities_arr = entities_val
+            let arr = entities_val
                 .as_array()
                 .ok_or_else(|| "view entities is not an array".to_string())?;
-            if entities_arr.len() > MAX_VIEW_ENTITIES {
+            if arr.len() > MAX_VIEW_ENTITIES {
                 return Err(format!(
                     "view has {} entities (cap {MAX_VIEW_ENTITIES})",
-                    entities_arr.len()
+                    arr.len()
                 ));
             }
-            entities.reserve(entities_arr.len());
-            for (i, e) in entities_arr.iter().enumerate() {
+            for (i, e) in arr.iter().enumerate() {
                 let eo = e
                     .as_object()
                     .ok_or_else(|| format!("view entity {i} is not an object"))?;
-                let name = match eo.get("name") {
-                    None | Some(Value::Null) => String::new(),
-                    Some(v) => v
-                        .as_str()
-                        .ok_or_else(|| format!("view entity {i} name is not a string"))?
-                        .to_string(),
-                };
-                entities.push(name);
+                match eo.get("name") {
+                    None | Some(Value::Null) => {}
+                    Some(v) => {
+                        v.as_str()
+                            .ok_or_else(|| format!("view entity {i} name is not a string"))?;
+                    }
+                }
             }
+            Some(arr.as_slice())
+        }
+    };
+    Ok(ViewHeader {
+        tick,
+        range,
+        max_q,
+        entity_count: entities_arr.map(|a| a.len()).unwrap_or(0),
+        entities_arr,
+    })
+}
+
+/// Metadata returned by the allocation-free view validation fast path.
+#[derive(Debug)]
+pub struct ViewFastMeta<'a> {
+    pub tick: u64,
+    pub entity_count: usize,
+    pub entities_arr: Option<&'a [Value]>,
+    /// Bitmask of block palette ids 0..24 present in at least one non-empty run.
+    pub palette_mask: u32,
+}
+
+/// Validate a strict 48x27 `rle2_v1` view object without expanding its RLE
+/// grids or allocating per-view buffers. Error strings and ordering match
+/// `decode_view_rle` exactly.
+pub fn validate_view_rle_fast<'a>(view: &'a Value) -> Result<ViewFastMeta<'a>, String> {
+    let header = parse_view_header(view)?;
+    let obj = view.as_object().expect("view header validated object");
+    let id_arr = check_runs_shape(obj.get("id_runs"), VIEW_CELLS, "id")?;
+    let dist_arr = check_runs_shape(obj.get("dist_runs"), VIEW_CELLS, "dist")?;
+
+    let code_max = 25 + header.entity_count as i64;
+    let mut palette_mask = 0u32;
+    for pair in id_arr.chunks_exact(2) {
+        let count = pair[0].as_i64().expect("checked integer");
+        if count == 0 {
+            continue;
+        }
+        let c = pair[1].as_i64().expect("checked integer");
+        if c > code_max {
+            return Err(format!(
+                "view cell code {c} has no entity slot (max {code_max})"
+            ));
+        }
+        if (1..=BLOCK_PALETTE_IDS as i64).contains(&c) {
+            palette_mask |= 1u32 << (c - 1);
+        }
+    }
+    for pair in dist_arr.chunks_exact(2) {
+        let count = pair[0].as_i64().expect("checked integer");
+        if count == 0 {
+            continue;
+        }
+        let q = pair[1].as_i64().expect("checked integer");
+        if q > header.max_q {
+            return Err(format!(
+                "view distance {q} exceeds range {}",
+                header.range
+            ));
+        }
+    }
+    Ok(ViewFastMeta {
+        tick: header.tick,
+        entity_count: header.entity_count,
+        entities_arr: header.entities_arr,
+        palette_mask,
+    })
+}
+
+/// Decode and validate a strict 48x27 `rle2_v1` view object.
+///
+/// Error strings are bounded and never echo large payloads.
+pub fn decode_view_rle(view: &Value) -> Result<DecodedView, String> {
+    let header = parse_view_header(view)?;
+    let mut entities = Vec::new();
+    if let Some(arr) = header.entities_arr {
+        entities.reserve(arr.len());
+        for e in arr {
+            let eo = e.as_object().expect("view entity checked by header");
+            let name = match eo.get("name") {
+                None | Some(Value::Null) => String::new(),
+                Some(v) => v
+                    .as_str()
+                    .expect("view entity name checked by header")
+                    .to_string(),
+            };
+            entities.push(name);
         }
     }
 
+    let obj = view.as_object().expect("view header validated object");
     let id_runs = decode_runs(obj.get("id_runs"), VIEW_CELLS, "id")?;
     let dist_runs = decode_runs(obj.get("dist_runs"), VIEW_CELLS, "dist")?;
 
@@ -197,21 +305,28 @@ pub fn decode_view_rle(view: &Value) -> Result<DecodedView, String> {
     }
     let mut dists_q = Vec::with_capacity(VIEW_CELLS);
     for &q in &dist_runs {
-        if q > max_q {
-            return Err(format!("view distance {q} exceeds range {range}"));
+        if q > header.max_q {
+            return Err(format!(
+                "view distance {q} exceeds range {}",
+                header.range
+            ));
         }
         dists_q.push(q as u16);
     }
     Ok(DecodedView {
-        tick,
+        tick: header.tick,
         codes,
         dists_q,
         entities,
-        max_q,
+        max_q: header.max_q,
     })
 }
 
-fn decode_runs(value: Option<&Value>, cells: usize, what: &str) -> Result<Vec<i64>, String> {
+fn check_runs_shape<'a>(
+    value: Option<&'a Value>,
+    cells: usize,
+    what: &str,
+) -> Result<&'a [Value], String> {
     let arr = value
         .and_then(Value::as_array)
         .ok_or_else(|| format!("view {what}_runs is missing or not an array"))?;
@@ -221,7 +336,7 @@ fn decode_runs(value: Option<&Value>, cells: usize, what: &str) -> Result<Vec<i6
             arr.len()
         ));
     }
-    let mut out = Vec::with_capacity(cells);
+    let mut out = 0usize;
     for (pair_idx, pair) in arr.chunks_exact(2).enumerate() {
         let count = pair[0]
             .as_i64()
@@ -236,13 +351,24 @@ fn decode_runs(value: Option<&Value>, cells: usize, what: &str) -> Result<Vec<i6
             return Err(format!("view {what}_runs negative value {val}"));
         }
         let count = count as usize;
-        if count > cells - out.len() {
+        if count > cells - out {
             return Err(format!("view {what}_runs overruns {cells} cells"));
         }
-        out.resize(out.len() + count, val);
+        out += count;
     }
-    if out.len() != cells {
-        return Err(format!("view {what}_runs sum {} != {cells}", out.len()));
+    if out != cells {
+        return Err(format!("view {what}_runs sum {out} != {cells}"));
+    }
+    Ok(arr.as_slice())
+}
+
+fn decode_runs(value: Option<&Value>, cells: usize, what: &str) -> Result<Vec<i64>, String> {
+    let arr = check_runs_shape(value, cells, what)?;
+    let mut out = Vec::with_capacity(cells);
+    for pair in arr.chunks_exact(2) {
+        let count = pair[0].as_i64().expect("checked integer") as usize;
+        let val = pair[1].as_i64().expect("checked integer");
+        out.resize(out.len() + count, val);
     }
     Ok(out)
 }
@@ -491,6 +617,83 @@ mod tests {
         let mut bad_enc = good;
         bad_enc["encoding"] = json!("flat_v0");
         assert!(decode_view_rle(&bad_enc).unwrap_err().contains("encoding"));
+    }
+
+    #[test]
+    fn fast_view_validation_matches_decode_and_errors() {
+        let (mut codes, mut dists) = grid();
+        let good = test_view_object(&codes, &dists, json!([{"name": "player"}]));
+        let meta = validate_view_rle_fast(&good).unwrap();
+        assert_eq!(meta.tick, 17);
+        assert_eq!(meta.entity_count, 1);
+        assert!(meta.entities_arr.is_some());
+        assert_eq!(meta.palette_mask, (1u32 << 25) - 1);
+        assert!(decode_view_rle(&good).is_ok());
+
+        // Zero-count runs with arbitrary values are ignored for bounds and
+        // palette, but structural checks (negative value) still apply.
+        codes[13 * 48 + 23] = 1;
+        let only_first = test_view_object(&codes, &dists, json!([]));
+        let mut zero_run = only_first.clone();
+        zero_run["id_runs"] = json!([0, 999, 1296, 1]);
+        let meta = validate_view_rle_fast(&zero_run).unwrap();
+        assert_eq!(meta.palette_mask, 1);
+        assert!(decode_view_rle(&zero_run).is_ok());
+        zero_run["id_runs"] = json!([0, -1, 1296, 1]);
+        let fast_err = validate_view_rle_fast(&zero_run).unwrap_err();
+        let slow_err = decode_view_rle(&zero_run).unwrap_err();
+        assert_eq!(fast_err, slow_err);
+
+        // A malformed dist_runs is reported before an out-of-range id code,
+        // matching decode_view_rle's two-pass order exactly.
+        let mut both = good.clone();
+        both["id_runs"] = json!([1296, 99]);
+        both["dist_runs"] = json!([100, 1, 100, 2]);
+        assert_eq!(
+            validate_view_rle_fast(&both).unwrap_err(),
+            decode_view_rle(&both).unwrap_err()
+        );
+
+        let cases: Vec<Box<dyn Fn(&mut Value)>> = vec![
+            Box::new(|v| v["id_runs"] = json!([1296, 1, 5])),
+            Box::new(|v| v["id_runs"] = json!([1297, 1])),
+            Box::new(|v| v["id_runs"] = json!([1296, 1.5])),
+            Box::new(|v| v["id_runs"] = json!([1296, 26])),
+            Box::new(|v| {
+                v["dist_runs"] = json!([100, 1, 100, 2]);
+            }),
+            Box::new(|v| v["dist_runs"] = json!([1296, 300])),
+            Box::new(|v| v["dist_runs"] = json!([1296, -1])),
+            Box::new(|v| v["center"] = json!([25, 14])),
+            Box::new(|v| v["dim"] = json!([32, 18])),
+            Box::new(|v| v["cells"] = json!(1000)),
+            Box::new(|v| v["encoding"] = json!("flat_v0")),
+            Box::new(|v| v["range"] = json!(0.01)),
+            Box::new(|v| v["entities"] = json!([{"name": 5}])),
+            Box::new(|v| v["entities"] = json!([{"name": "a"}, {"name": "b"}])),
+        ];
+        for mutate in cases {
+            let mut obj = good.clone();
+            mutate(&mut obj);
+            let fast = validate_view_rle_fast(&obj);
+            let slow = decode_view_rle(&obj);
+            assert_eq!(fast.is_ok(), slow.is_ok(), "mismatch for {obj}");
+            if let (Err(a), Err(b)) = (fast, slow) {
+                assert_eq!(a, b);
+            }
+        }
+
+        let mut no_entities = good.clone();
+        no_entities.as_object_mut().unwrap().remove("entities");
+        assert_eq!(
+            validate_view_rle_fast(&no_entities).unwrap_err(),
+            decode_view_rle(&no_entities).unwrap_err()
+        ); // cell 26 still present in `good`
+        dists[13 * 48 + 23] = 1;
+        codes[13 * 48 + 23] = 1;
+        let empty = test_view_object(&codes, &dists, Value::Null);
+        assert_eq!(validate_view_rle_fast(&empty).unwrap().entity_count, 0);
+        assert!(decode_view_rle(&empty).is_ok());
     }
 
     #[test]

@@ -4,6 +4,7 @@
 //! value — so the reviewer report does not itself become a secret store.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::io::BufReader;
 use std::path::Path;
@@ -13,7 +14,7 @@ use serde_json::Value;
 
 use crate::bundle::{MANIFEST_NAME, MAX_MANIFEST_BYTES};
 use crate::util::{read_capped_to_string, read_line_capped, strip_bom, CappedLine};
-use crate::validate::{MAX_LINE_BYTES, MAX_META_BYTES};
+use crate::validate::{MAX_LINE_BYTES, MAX_META_BYTES, MAX_REPORT_BYTES};
 
 pub const MAX_LEAK_FINDINGS: usize = 500;
 
@@ -47,33 +48,81 @@ pub struct LeakReport {
     pub clean: bool,
 }
 
-struct Collector {
+/// Findings from one file, ready to merge into the final report in scan order.
+#[derive(Clone, Debug)]
+pub(crate) struct LeakPart {
+    pub scanned: bool,
+    pub findings: Vec<LeakFinding>,
+    pub critical: u64,
+    pub warning: u64,
+    /// Number of unique findings (including those beyond the display cap).
+    pub unique: u64,
+}
+
+/// Leak accumulator.
+///
+/// Deduplication is bounded: rows are scanned in ascending line order inside
+/// one file, so a row finding can only duplicate another finding on the same
+/// file+line. Only that line's keys and the current file's `line: None`
+/// structural keys are retained; `seen` can never grow with bundle size.
+pub(crate) struct Collector {
     findings: Vec<LeakFinding>,
-    seen: BTreeSet<(String, String, Option<u64>, String)>,
+    seen_file: Option<String>,
+    seen_line: Option<u64>,
+    seen_line_keys: BTreeSet<(String, String)>,
+    seen_none_keys: BTreeSet<(String, String)>,
     critical: u64,
     warning: u64,
-    dropped: u64,
+    unique_total: u64,
 }
 
 impl Collector {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             findings: Vec::new(),
-            seen: BTreeSet::new(),
+            seen_file: None,
+            seen_line: None,
+            seen_line_keys: BTreeSet::new(),
+            seen_none_keys: BTreeSet::new(),
             critical: 0,
             warning: 0,
-            dropped: 0,
+            unique_total: 0,
         }
     }
 
-    fn add(&mut self, severity: Severity, category: &str, file: &str, line: Option<u64>, detail: impl Into<String>) {
+    pub(crate) fn add(
+        &mut self,
+        severity: Severity,
+        category: &str,
+        file: &str,
+        line: Option<u64>,
+        detail: impl Into<String>,
+    ) {
         let detail = detail.into();
-        if !self
-            .seen
-            .insert((category.to_string(), file.to_string(), line, detail.clone()))
-        {
+        if self.seen_file.as_deref() != Some(file) {
+            self.seen_file = Some(file.to_string());
+            self.seen_line = None;
+            self.seen_line_keys.clear();
+            self.seen_none_keys.clear();
+        }
+        let duplicate = match line {
+            Some(l) => {
+                if self.seen_line != Some(l) {
+                    self.seen_line = Some(l);
+                    self.seen_line_keys.clear();
+                }
+                !self
+                    .seen_line_keys
+                    .insert((category.to_string(), detail.clone()))
+            }
+            None => !self
+                .seen_none_keys
+                .insert((category.to_string(), detail.clone())),
+        };
+        if duplicate {
             return;
         }
+        self.unique_total += 1;
         match severity {
             Severity::Critical => self.critical += 1,
             Severity::Warning => self.warning += 1,
@@ -87,8 +136,48 @@ impl Collector {
                 line,
                 detail,
             });
-        } else {
-            self.dropped += 1;
+        }
+    }
+
+    pub(crate) fn merge_part(&mut self, part: LeakPart) {
+        self.critical += part.critical;
+        self.warning += part.warning;
+        self.unique_total += part.unique;
+        for f in part.findings {
+            if self.findings.len() < MAX_LEAK_FINDINGS {
+                self.findings.push(f);
+            }
+        }
+    }
+
+    pub(crate) fn into_part(self, scanned: bool) -> LeakPart {
+        LeakPart {
+            scanned,
+            findings: self.findings,
+            critical: self.critical,
+            warning: self.warning,
+            unique: self.unique_total,
+        }
+    }
+
+    pub(crate) fn finish(mut self, scanned_files: usize) -> LeakReport {
+        let mut findings = std::mem::take(&mut self.findings);
+        findings.sort_by(|a, b| {
+            a.file
+                .cmp(&b.file)
+                .then(a.line.cmp(&b.line))
+                .then(a.category.cmp(&b.category))
+        });
+        let dropped = self
+            .unique_total
+            .saturating_sub(findings.len() as u64);
+        LeakReport {
+            scanned_files,
+            critical_count: self.critical,
+            warning_count: self.warning,
+            findings,
+            findings_dropped: dropped,
+            clean: self.critical == 0,
         }
     }
 }
@@ -116,17 +205,80 @@ pub fn scan_text_patterns(line: &str) -> Vec<(&'static str, &'static str)> {
     if drive {
         out.push(("windows_absolute_path", "drive-letter absolute path"));
     }
-    let lower = line.to_ascii_lowercase();
-    if lower.contains("users\\") || lower.contains("users/") {
+    // ASCII case-insensitive search without allocating a lowercased line copy.
+    if contains_ascii_ci(bytes, b"users\\") || contains_ascii_ci(bytes, b"users/") {
         out.push(("windows_users_path", "Users directory path"));
     }
-    if lower.contains("appdata") {
+    if contains_path_segment_ci(bytes, b"appdata") {
         out.push(("windows_appdata_path", "AppData/LOCALAPPDATA reference"));
     }
-    if lower.contains("player:") {
+    if contains_ascii_ci(bytes, b"player:") {
         out.push(("player_entity_reference", "player: entity reference"));
     }
     out
+}
+
+/// Byte-slice ASCII case-insensitive substring search. Equivalent to
+/// `line.to_ascii_lowercase().contains(&needle.to_ascii_lowercase())` for
+/// ASCII needles without allocating.
+fn contains_ascii_ci(haystack: &[u8], needle: &[u8]) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    if haystack.len() < needle.len() {
+        return false;
+    }
+    let first = needle[0].to_ascii_lowercase();
+    let first_upper = first.to_ascii_uppercase();
+    let last = haystack.len() - needle.len();
+    let mut i = 0;
+    while i <= last {
+        let b = haystack[i];
+        if (b == first || b == first_upper)
+            && haystack[i..i + needle.len()]
+                .iter()
+                .zip(needle)
+                .all(|(h, n)| h.to_ascii_lowercase() == n.to_ascii_lowercase())
+        {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Case-insensitive path-segment search. Unlike a plain substring test this
+/// does not treat `%LOCALAPPDATA%` in a notice as an `AppData` path leak.
+fn contains_path_segment_ci(haystack: &[u8], needle: &[u8]) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    if haystack.len() < needle.len() {
+        return false;
+    }
+    let first = needle[0].to_ascii_lowercase();
+    let first_upper = first.to_ascii_uppercase();
+    let last = haystack.len() - needle.len();
+    let mut i = 0;
+    while i <= last {
+        let b = haystack[i];
+        if (b == first || b == first_upper)
+            && haystack[i..i + needle.len()]
+                .iter()
+                .zip(needle)
+                .all(|(h, n)| h.to_ascii_lowercase() == n.to_ascii_lowercase())
+        {
+            let before_ok = i == 0 || !haystack[i - 1].is_ascii_alphanumeric();
+            let after = i + needle.len();
+            let after_ok = after == haystack.len()
+                || matches!(haystack[after], b'\\' | b'/' | b'"' | b'\'' | b' ');
+            if before_ok && after_ok {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
 }
 
 /// True when the JSON key `"key"` is followed by optional whitespace and `:`.
@@ -151,23 +303,37 @@ pub fn json_key_present(line: &str, key: &str) -> bool {
     false
 }
 
-fn walk_keys<'a>(value: &'a Value, path: &str, f: &mut impl FnMut(&str, &str, &'a Value)) {
+/// Walk every object key with its dotted/indexed path, reusing one path
+/// buffer. Scalar array elements cannot contain keys and are skipped without
+/// formatting a path (a large win on `view.id_runs` / `dist_runs` arrays).
+fn walk_keys<'a>(value: &'a Value, path: &mut String, f: &mut impl FnMut(&str, &str, &'a Value)) {
     match value {
         Value::Object(map) => {
             for (k, v) in map {
-                let child = if path.is_empty() {
-                    k.clone()
-                } else {
-                    format!("{path}.{k}")
-                };
-                f(&child, k, v);
-                walk_keys(v, &child, f);
+                let len = path.len();
+                if !path.is_empty() {
+                    path.push('.');
+                }
+                path.push_str(k);
+                f(path, k, v);
+                walk_keys(v, path, f);
+                path.truncate(len);
             }
         }
         Value::Array(arr) => {
             for (i, v) in arr.iter().enumerate() {
-                let child = format!("{path}[{i}]");
-                walk_keys(v, &child, f);
+                if matches!(
+                    v,
+                    Value::String(_) | Value::Number(_) | Value::Bool(_) | Value::Null
+                ) {
+                    continue;
+                }
+                let len = path.len();
+                path.push('[');
+                let _ = write!(path, "{i}");
+                path.push(']');
+                walk_keys(v, path, f);
+                path.truncate(len);
             }
         }
         _ => {}
@@ -198,47 +364,112 @@ fn is_entity_guid_path(path: &str) -> bool {
     false
 }
 
-fn scan_row_line(col: &mut Collector, file: &str, line_no: u64, line: &str) {
+/// Scan one row line given an optional already-parsed JSON object (the
+/// validation pass shares its parse with this function). Text patterns always
+/// run on the raw line; `row` is `Some` only when the line parsed to a JSON
+/// object, matching the standalone parse/fallback split exactly.
+pub(crate) fn scan_row_parsed(
+    col: &mut Collector,
+    file: &str,
+    line_no: u64,
+    line: &str,
+    row: Option<&Value>,
+    path_buf: &mut String,
+) {
     for (cat, detail) in scan_text_patterns(line) {
         col.add(Severity::Critical, cat, file, Some(line_no), detail);
     }
-    match serde_json::from_str::<Value>(line) {
-        Ok(v @ Value::Object(_)) => {
-            let mut issues: Vec<(&'static str, String)> = Vec::new();
-            walk_keys(&v, "", &mut |path, key, _val| match key {
+    match row {
+        Some(v @ Value::Object(_)) => {
+            path_buf.clear();
+            walk_keys(v, path_buf, &mut |path, key, _val| match key {
                 "name" => {
                     if path == "name" {
-                        issues.push(("row_name_field", "forbidden row field at top-level 'name'".into()));
+                        col.add(
+                            Severity::Critical,
+                            "row_name_field",
+                            file,
+                            Some(line_no),
+                            "forbidden row field at top-level 'name'",
+                        );
                     } else if !allowed_nested_name(path) {
-                        issues.push(("name_field_nested", format!("unexpected 'name' key at {path}")));
+                        col.add(
+                            Severity::Critical,
+                            "name_field_nested",
+                            file,
+                            Some(line_no),
+                            format!("unexpected 'name' key at {path}"),
+                        );
                     }
                 }
-                "note" | "notes" => issues.push(("row_note_field", format!("forbidden 'note' field at {path}"))),
-                "task" => issues.push(("row_task_field", format!("forbidden 'task' field at {path}"))),
-                "goal_dir" => issues.push(("row_goal_dir_field", format!("forbidden 'goal_dir' field at {path}"))),
-                "goal_dist" => issues.push(("row_goal_dist_field", format!("forbidden 'goal_dist' field at {path}"))),
-                "t" => issues.push(("wall_clock_t_field", format!("wall-clock 't' field at {path}"))),
-                "quality" => issues.push(("row_quality_field", format!("row-level 'quality' leftover at {path}"))),
+                "note" | "notes" => col.add(
+                    Severity::Critical,
+                    "row_note_field",
+                    file,
+                    Some(line_no),
+                    format!("forbidden 'note' field at {path}"),
+                ),
+                "task" => col.add(
+                    Severity::Critical,
+                    "row_task_field",
+                    file,
+                    Some(line_no),
+                    format!("forbidden 'task' field at {path}"),
+                ),
+                "goal_dir" => col.add(
+                    Severity::Critical,
+                    "row_goal_dir_field",
+                    file,
+                    Some(line_no),
+                    format!("forbidden 'goal_dir' field at {path}"),
+                ),
+                "goal_dist" => col.add(
+                    Severity::Critical,
+                    "row_goal_dist_field",
+                    file,
+                    Some(line_no),
+                    format!("forbidden 'goal_dist' field at {path}"),
+                ),
+                "t" => col.add(
+                    Severity::Critical,
+                    "wall_clock_t_field",
+                    file,
+                    Some(line_no),
+                    format!("wall-clock 't' field at {path}"),
+                ),
+                "quality" => col.add(
+                    Severity::Critical,
+                    "row_quality_field",
+                    file,
+                    Some(line_no),
+                    format!("row-level 'quality' leftover at {path}"),
+                ),
                 "guid" => {
                     if is_entity_guid_path(path) {
-                        issues.push(("entity_guid_field", format!("entity 'guid' leftover at {path}")));
+                        col.add(
+                            Severity::Critical,
+                            "entity_guid_field",
+                            file,
+                            Some(line_no),
+                            format!("entity 'guid' leftover at {path}"),
+                        );
                     }
                 }
                 _ => {}
             });
-            for (cat, detail) in issues {
-                col.add(Severity::Critical, cat, file, Some(line_no), detail);
-            }
         }
         _ => {
             // Parse failure or non-object row: fall back to raw key patterns.
             for (key, cat) in [
                 ("name", "row_name_field"),
                 ("note", "row_note_field"),
+                ("notes", "row_note_field"),
                 ("task", "row_task_field"),
                 ("goal_dir", "row_goal_dir_field"),
                 ("goal_dist", "row_goal_dist_field"),
                 ("t", "wall_clock_t_field"),
+                ("quality", "row_quality_field"),
+                ("guid", "entity_guid_field"),
             ] {
                 if json_key_present(line, key) {
                     col.add(
@@ -251,6 +482,21 @@ fn scan_row_line(col: &mut Collector, file: &str, line_no: u64, line: &str) {
                 }
             }
         }
+    }
+}
+
+fn scan_row_line(
+    col: &mut Collector,
+    file: &str,
+    line_no: u64,
+    line: &str,
+    path_buf: &mut String,
+) {
+    match serde_json::from_str::<Value>(line) {
+        Ok(v @ Value::Object(_)) => {
+            scan_row_parsed(col, file, line_no, line, Some(&v), path_buf)
+        }
+        _ => scan_row_parsed(col, file, line_no, line, None, path_buf),
     }
 }
 
@@ -317,6 +563,29 @@ fn looks_like_person_name(raw: &str) -> bool {
     false
 }
 
+const META_FORBIDDEN_KEYS: &[&str] = &[
+    "name",
+    "display_name",
+    "player",
+    "player_name",
+    "alias",
+    "author",
+    "email",
+    "note",
+    "notes",
+    "started",
+    "ended",
+    "t",
+    "timestamp",
+    "created_at",
+    "wall_clock",
+    "session_id",
+    "world_id",
+    "task",
+    "goal_dir",
+    "goal_dist",
+];
+
 fn meta_forbidden_category(key: &str) -> Option<&'static str> {
     match key {
         "name" | "display_name" | "player" | "player_name" | "alias" | "author" | "email" => {
@@ -333,63 +602,77 @@ fn meta_forbidden_category(key: &str) -> Option<&'static str> {
 }
 
 fn scan_meta_value(col: &mut Collector, file: &str, value: &Value) {
-    let mut findings: Vec<(Severity, &'static str, String)> = Vec::new();
-    walk_keys(value, "", &mut |path, key, val| {
+    let mut path_buf = String::new();
+    walk_keys(value, &mut path_buf, &mut |path, key, val| {
         if let Some(cat) = meta_forbidden_category(key) {
-            findings.push((
+            col.add(
                 Severity::Critical,
                 cat,
+                file,
+                None,
                 format!("forbidden field in take metadata at {path}"),
-            ));
+            );
         } else if !is_known_meta_key(key) {
             if let Some(s) = val.as_str() {
                 if looks_like_person_name(s) {
-                    findings.push((
+                    col.add(
                         Severity::Critical,
                         "meta_display_name_like",
+                        file,
+                        None,
                         format!("display-name-looking text in unexpected field at {path}"),
-                    ));
+                    );
                 } else {
-                    findings.push((
+                    col.add(
                         Severity::Warning,
                         "meta_unexpected_field",
+                        file,
+                        None,
                         format!("unexpected field at {path}"),
-                    ));
+                    );
                 }
             } else {
-                findings.push((
+                col.add(
                     Severity::Warning,
                     "meta_unexpected_field",
+                    file,
+                    None,
                     format!("unexpected field at {path}"),
-                ));
+                );
             }
         } else if let Some(s) = val.as_str() {
             match key {
                 "take" | "take_uid" => {
                     if !is_safe_token(s, 8, 80) {
-                        findings.push((
+                        col.add(
                             Severity::Critical,
                             "meta_display_name_like",
+                            file,
+                            None,
                             format!("take identifier at {path} is not an opaque token"),
-                        ));
+                        );
                     }
                 }
                 "quality" => {
                     if !is_safe_token(s, 1, 24) {
-                        findings.push((
+                        col.add(
                             Severity::Critical,
                             "meta_display_name_like",
+                            file,
+                            None,
                             format!("quality value at {path} is not a short token"),
-                        ));
+                        );
                     }
                 }
                 "quality_source" => {
                     if !is_safe_token(s, 1, 24) {
-                        findings.push((
+                        col.add(
                             Severity::Critical,
                             "meta_display_name_like",
+                            file,
+                            None,
                             format!("quality_source at {path} is not a short token"),
-                        ));
+                        );
                     }
                 }
                 "convention" | "bridge_obs" => {
@@ -398,36 +681,43 @@ fn scan_meta_value(col: &mut Collector, file: &str, value: &Value) {
                             .bytes()
                             .all(|b| b.is_ascii_alphanumeric() || b == b' ' || b == b'_' || b == b'-' || b == b'.')
                     {
-                        findings.push((
+                        col.add(
                             Severity::Critical,
                             "meta_display_name_like",
+                            file,
+                            None,
                             format!("unexpected free text at {path}"),
-                        ));
+                        );
                     }
                 }
                 _ => {
-                    findings.push((
+                    col.add(
                         Severity::Warning,
                         "meta_unexpected_field",
+                        file,
+                        None,
                         format!("unexpected string value at {path}"),
-                    ));
+                    );
                 }
             }
             // Heuristics applied to every string value regardless of key.
-            let lower = s.to_ascii_lowercase();
-            if lower.starts_with("pilot-") {
-                findings.push((
+            if s.len() >= 6 && s.as_bytes()[..6].eq_ignore_ascii_case(b"pilot-") {
+                col.add(
                     Severity::Critical,
                     "meta_player_alias_like",
+                    file,
+                    None,
                     format!("player-alias-looking value at {path}"),
-                ));
+                );
             }
             if looks_like_person_name(s) {
-                findings.push((
+                col.add(
                     Severity::Critical,
                     "meta_display_name_like",
+                    file,
+                    None,
                     format!("display-name-looking string at {path}"),
-                ));
+                );
             }
         } else if !matches!(
             key,
@@ -445,16 +735,15 @@ fn scan_meta_value(col: &mut Collector, file: &str, value: &Value) {
                 | "quality_source"
         ) && !val.is_null()
         {
-            findings.push((
+            col.add(
                 Severity::Warning,
                 "meta_unexpected_field",
+                file,
+                None,
                 format!("unexpected value type at {path}"),
-            ));
+            );
         }
     });
-    for (sev, cat, detail) in findings {
-        col.add(sev, cat, file, None, detail);
-    }
 }
 
 fn scan_meta(col: &mut Collector, file: &str, text: &str) {
@@ -467,19 +756,7 @@ fn scan_meta(col: &mut Collector, file: &str, text: &str) {
         Ok(v @ Value::Object(_)) => scan_meta_value(col, file, &v),
         _ => {
             for (i, line) in text.lines().enumerate() {
-                for key in [
-                    "name",
-                    "display_name",
-                    "player",
-                    "note",
-                    "notes",
-                    "started",
-                    "ended",
-                    "session_id",
-                    "world_id",
-                    "task",
-                    "goal_dir",
-                ] {
+                for key in META_FORBIDDEN_KEYS {
                     if json_key_present(line, key) {
                         if let Some(cat) = meta_forbidden_category(key) {
                             col.add(
@@ -505,8 +782,8 @@ fn scan_manifest(col: &mut Collector, file: &str, text: &str) {
     }
     match serde_json::from_str::<Value>(strip_bom(text)) {
         Ok(v @ Value::Object(_)) => {
-            let mut issues: Vec<String> = Vec::new();
-            walk_keys(&v, "", &mut |path, key, _val| {
+            let mut path_buf = String::new();
+            walk_keys(&v, &mut path_buf, &mut |path, key, _val| {
                 // The collector's own declaration blocks legitimately list the
                 // redacted field names as flags/arrays (`included.notes: false`,
                 // `redactions.removed_row_fields: ["name", ...]`) and the file
@@ -522,22 +799,28 @@ fn scan_manifest(col: &mut Collector, file: &str, text: &str) {
                     key,
                     "name" | "note" | "notes" | "player" | "task" | "goal_dir" | "goal_dist" | "t"
                 ) {
-                    issues.push(format!("forbidden manifest key at {path}"));
+                    col.add(
+                        Severity::Critical,
+                        "manifest_forbidden_field",
+                        file,
+                        None,
+                        format!("forbidden manifest key at {path}"),
+                    );
                 }
             });
-            for detail in issues {
-                col.add(
-                    Severity::Critical,
-                    "manifest_forbidden_field",
-                    file,
-                    None,
-                    detail,
-                );
-            }
         }
         _ => {
             for (i, line) in text.lines().enumerate() {
-                for key in ["name", "note", "task", "goal_dir", "t", "player"] {
+                for key in [
+                    "name",
+                    "note",
+                    "notes",
+                    "task",
+                    "goal_dir",
+                    "goal_dist",
+                    "t",
+                    "player",
+                ] {
                     if json_key_present(line, key) {
                         col.add(
                             Severity::Critical,
@@ -571,8 +854,19 @@ pub fn shard_paths(work_dir: &Path) -> Vec<(usize, String)> {
     out.into_iter().collect()
 }
 
-/// Run the full leak scan over manifest, take/meta.json and every take shard.
-pub fn scan_leaks(work_dir: &Path) -> LeakReport {
+fn scan_text_file(col: &mut Collector, file: &str, text: &str) {
+    for (i, line) in text.lines().enumerate() {
+        for (cat, detail) in scan_text_patterns(line) {
+            col.add(Severity::Critical, cat, file, Some(i as u64 + 1), detail);
+        }
+    }
+}
+
+/// Scan manifest.json, take/meta.json, the four notices and
+/// validation/report.json into a fresh collector. Returns it together with
+/// the number of files successfully read. Shards are streamed separately by
+/// `scan_leaks` (or in parallel by the fused validator).
+pub(crate) fn scan_manifest_and_meta(work_dir: &Path) -> (Collector, usize) {
     let mut col = Collector::new();
     let mut scanned_files = 0usize;
 
@@ -588,15 +882,41 @@ pub fn scan_leaks(work_dir: &Path) -> LeakReport {
         scanned_files += 1;
     }
 
+    // Notices are free text in the bundle too: a contributor or exporter bug
+    // could leak a path, alias or player reference there.
+    for name in ["README.txt", "LICENSE.txt", "PRIVACY.txt", "THIRD-PARTY.txt"] {
+        if let Ok(text) = read_capped_to_string(&work_dir.join(name), MAX_META_BYTES) {
+            scan_text_file(&mut col, name, &text);
+            scanned_files += 1;
+        }
+    }
+
+    // validation/report.json carries error/warning strings from the exporter;
+    // scan them for paths/aliases without applying JSON key heuristics to
+    // report field names like "quality".
+    let report_path = work_dir.join("validation").join("report.json");
+    if let Ok(text) = read_capped_to_string(&report_path, MAX_REPORT_BYTES) {
+        scan_text_file(&mut col, "validation/report.json", &text);
+        scanned_files += 1;
+    }
+    (col, scanned_files)
+}
+
+/// Run the full leak scan over manifest, take/meta.json, notices,
+/// validation/report.json and every take shard.
+pub fn scan_leaks(work_dir: &Path) -> LeakReport {
+    let (mut col, mut scanned_files) = scan_manifest_and_meta(work_dir);
+
     // take shards, streamed line by line with a cap.
     let mut buf: Vec<u8> = Vec::new();
+    let mut path_buf = String::new();
     for (_, name) in shard_paths(work_dir) {
         let file = format!("take/{name}");
         let Ok(f) = File::open(work_dir.join("take").join(&name)) else {
             continue;
         };
         scanned_files += 1;
-        let mut reader = BufReader::new(f);
+        let mut reader = BufReader::with_capacity(256 * 1024, f);
         let mut line_no = 0u64;
         loop {
             match read_line_capped(&mut reader, &mut buf, MAX_LINE_BYTES) {
@@ -621,28 +941,14 @@ pub fn scan_leaks(work_dir: &Path) -> LeakReport {
                     if line.is_empty() {
                         continue;
                     }
-                    scan_row_line(&mut col, &file, line_no, line);
+                    scan_row_line(&mut col, &file, line_no, line, &mut path_buf);
                 }
                 Err(_) => break,
             }
         }
     }
 
-    let mut findings = col.findings;
-    findings.sort_by(|a, b| {
-        a.file
-            .cmp(&b.file)
-            .then(a.line.cmp(&b.line))
-            .then(a.category.cmp(&b.category))
-    });
-    LeakReport {
-        scanned_files,
-        critical_count: col.critical,
-        warning_count: col.warning,
-        findings,
-        findings_dropped: col.dropped,
-        clean: col.critical == 0,
-    }
+    col.finish(scanned_files)
 }
 
 /// Convenience used by tests and GUI tooltips: worst severity first.
@@ -679,7 +985,10 @@ mod tests {
     fn clean_fixture_has_zero_findings_and_allowed_fields_are_ignored() {
         let files = good_files();
         let r = leak_scan(&files);
-        assert_eq!(r.scanned_files, 4, "manifest + meta + 2 shards");
+        assert_eq!(
+            r.scanned_files, 9,
+            "manifest + meta + 4 notices + report + 2 shards"
+        );
         assert!(r.findings.is_empty(), "{:?}", r.findings);
         assert_eq!(r.critical_count, 0);
         assert_eq!(r.warning_count, 0);
@@ -706,6 +1015,82 @@ mod tests {
         assert!(!joined.contains("hidden.txt"), "{joined}");
         assert!(!joined.contains("bob"), "{joined}");
         assert!(scan_text_patterns("plain block telemetry mcl_core:stone").is_empty());
+        // Privacy notices legitimately mention %LOCALAPPDATA%; that is not an
+        // AppData path leak. A real path segment is still detected.
+        assert!(scan_text_patterns(
+            "Takes are stored under %LOCALAPPDATA%\\Ferncove\\Recorder on this PC."
+        )
+        .is_empty());
+        assert!(scan_text_patterns("open C:\\Users\\Alice\\AppData\\Roaming\\x")
+            .iter()
+            .any(|(c, _)| *c == "windows_appdata_path"));
+    }
+
+    #[test]
+    fn notice_and_report_text_patterns_are_scanned() {
+        let mut files = good_files();
+        files.insert(
+            "README.txt".into(),
+            b"see C:\\Users\\Alice\\AppData\\secret.txt\n".to_vec(),
+        );
+        let report = serde_json::json!({
+            "passed": true, "warnings": ["player:SecretHero at /home/bob/x"]
+        });
+        files.insert(
+            "validation/report.json".into(),
+            serde_json::to_vec(&report).unwrap(),
+        );
+        let r = leak_scan(&files);
+        let cats = categories(&r);
+        for want in [
+            "windows_absolute_path",
+            "windows_users_path",
+            "windows_appdata_path",
+            "player_entity_reference",
+        ] {
+            assert!(cats.contains(&want.to_string()), "missing {want}: {cats:?}");
+        }
+        assert!(r
+            .findings
+            .iter()
+            .any(|f| f.file == "README.txt" && f.line == Some(1)));
+        assert!(r
+            .findings
+            .iter()
+            .any(|f| f.file == "validation/report.json" && f.line == Some(1)));
+        assert!(!r.clean);
+    }
+
+    #[test]
+    fn raw_fallbacks_cover_all_forbidden_keys() {
+        let mut files = good_files();
+        files
+            .get_mut("take/000001.jsonl")
+            .unwrap()
+            .extend_from_slice(
+                b"not json \"notes\":\"x\",\"quality\":\"good\",\"guid\":\"g\"\n",
+            );
+        files.insert(
+            "take/meta.json".into(),
+            br#"{"player_name":"a","alias":"b","author":"c","email":"d","t":1,"timestamp":2,"created_at":3,"wall_clock":4,"goal_dist":5"#.to_vec(),
+        );
+        files.insert(
+            "manifest.json".into(),
+            br#"{"notes":"x","goal_dist":5"#.to_vec(),
+        );
+        let r = leak_scan(&files);
+        let cats = categories(&r);
+        for want in [
+            "row_note_field",
+            "row_quality_field",
+            "entity_guid_field",
+            "meta_identity_field",
+            "meta_wall_clock_field",
+            "meta_task_field",
+            "manifest_forbidden_field",
+        ] {
+            assert!(cats.contains(&want.to_string()), "missing {want}: {cats:?}");
+        }
     }
 
     #[test]

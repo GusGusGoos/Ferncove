@@ -11,12 +11,15 @@ use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::leaks::{self, Collector, LeakPart, LeakReport, Severity};
 use crate::util::{read_capped_to_string, strip_bom};
-use crate::view::{decode_view_rle, PreviewFrame};
+use crate::view::{decode_view_rle, validate_view_rle_fast, PreviewFrame};
 
 pub const RECORDER_SCHEMA: u64 = 2;
 pub const MAX_LINE_BYTES: usize = 1024 * 1024;
@@ -47,6 +50,401 @@ pub struct ActionDist {
 impl ActionDist {
     pub fn total(&self) -> u64 {
         self.mv.iter().sum()
+    }
+}
+
+/// Heuristic data-quality alert. Alerts are advisory only: they never change
+/// `passed`, eligibility, blockers or acceptance rules.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct QualityAlert {
+    /// Stable machine-readable code (e.g. `frequent_deaths`, `long_idle_stretch`).
+    pub code: String,
+    pub message: String,
+}
+
+/// Additive, grounded gameplay-quality signals computed from existing row
+/// fields during the single validation pass. Missing fields in older/legacy
+/// bundles simply contribute zero, never an alert by themselves.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct QualitySignals {
+    /// Rows where `br_flags.dead == true` or `hp <= 0`.
+    pub dead_rows: u64,
+    /// Rows that are dead while the previous row was alive (first row dead counts).
+    pub death_events: u64,
+    /// Rows with no movement/look/interaction controls, look deltas or hotbar switch.
+    pub idle_rows: u64,
+    /// Longest consecutive idle row run.
+    pub longest_idle_run: u64,
+    /// Transitions between valid-action rows with a different action tuple.
+    pub action_change_rows: u64,
+    /// Longest run of identical valid action tuples.
+    pub longest_same_action_run: u64,
+    /// Reversals of non-zero yaw step direction between valid-action rows.
+    pub yaw_reversals: u64,
+    /// Consecutive positional rows whose 3-D displacement exceeds 64 blocks.
+    pub position_jumps: u64,
+    /// Changes of `br_dimension` between consecutive rows that both carry it.
+    pub dimension_changes: u64,
+    /// Deterministic heuristic alerts derived from the counters above.
+    pub alerts: Vec<QualityAlert>,
+}
+
+pub const QUALITY_IDLE_RUN_TICKS: u64 = 200;
+pub const QUALITY_DEATH_EVENTS: u64 = 3;
+pub const QUALITY_POSITION_JUMPS: u64 = 3;
+pub const QUALITY_DIMENSION_CHANGES: u64 = 10;
+
+// ---- mergeable quality accumulator (one per shard, merged in shard order) ----
+
+#[derive(Clone, Debug, Default)]
+struct QualityAcc {
+    rows: u64,
+    // deaths
+    dead_rows: u64,
+    death_edges: u64,
+    first_dead: Option<bool>,
+    last_dead: Option<bool>,
+    // idle runs
+    idle_rows: u64,
+    idle_max_run: u64,
+    idle_prefix_run: u64,
+    idle_suffix_run: u64,
+    // valid-action sequence
+    action_rows: u64,
+    action_changes: u64,
+    action_max_run: u64,
+    action_prefix_run: u64,
+    action_suffix_run: u64,
+    action_first: Option<u32>,
+    action_last: Option<u32>,
+    // yaw direction runs (zero yaw steps ignored)
+    yaw_reversals: u64,
+    yaw_first_sign: Option<i8>,
+    yaw_last_sign: Option<i8>,
+    // position / dimension transition chains
+    position_jumps: u64,
+    first_pos: Option<[f64; 3]>,
+    last_pos: Option<[f64; 3]>,
+    dimension_changes: u64,
+    first_dim: Option<String>,
+    last_dim: Option<String>,
+}
+
+impl QualityAcc {
+    #[allow(clippy::too_many_arguments)]
+    fn observe(
+        &mut self,
+        dead: bool,
+        idle: bool,
+        action_code: Option<u32>,
+        yaw_sign: Option<i8>,
+        pos: Option<[f64; 3]>,
+        dim: Option<&str>,
+    ) {
+        let prev_rows = self.rows;
+        self.rows += 1;
+
+        // Death state / rising edges. A dead first row counts as an event so
+        // the result does not depend on how rows are split across shards.
+        if prev_rows == 0 {
+            self.first_dead = Some(dead);
+            if dead {
+                self.death_edges += 1;
+            }
+        } else if self.last_dead == Some(false) && dead {
+            self.death_edges += 1;
+        }
+        if dead {
+            self.dead_rows += 1;
+        }
+        self.last_dead = Some(dead);
+
+        // Idle run length.
+        if idle {
+            self.idle_rows += 1;
+            self.idle_suffix_run += 1;
+            self.idle_max_run = self.idle_max_run.max(self.idle_suffix_run);
+            if prev_rows == 0 || self.idle_prefix_run == prev_rows {
+                self.idle_prefix_run += 1;
+            }
+        } else {
+            self.idle_suffix_run = 0;
+        }
+
+        // Identical-action runs over valid-action rows only.
+        if let Some(code) = action_code {
+            if self.action_rows == 0 {
+                self.action_first = Some(code);
+                self.action_prefix_run = 1;
+                self.action_suffix_run = 1;
+                self.action_max_run = 1;
+            } else {
+                let same = self.action_last == Some(code);
+                if same {
+                    self.action_suffix_run += 1;
+                    if self.action_prefix_run == self.action_rows {
+                        self.action_prefix_run += 1;
+                    }
+                    self.action_max_run = self.action_max_run.max(self.action_suffix_run);
+                } else {
+                    self.action_changes += 1;
+                    self.action_suffix_run = 1;
+                }
+            }
+            self.action_last = Some(code);
+            self.action_rows += 1;
+        }
+
+        // Yaw direction reversals (ignore centre/zero yaw steps).
+        if let Some(sign) = yaw_sign {
+            if self.yaw_first_sign.is_none() {
+                self.yaw_first_sign = Some(sign);
+            } else if let Some(prev) = self.yaw_last_sign {
+                if prev != sign {
+                    self.yaw_reversals += 1;
+                }
+            }
+            self.yaw_last_sign = Some(sign);
+        }
+
+        // Position jumps (> 64 blocks between consecutive rows with finite pos).
+        match pos {
+            Some(p) => {
+                if prev_rows == 0 {
+                    self.first_pos = Some(p);
+                }
+                if let Some(prev) = self.last_pos {
+                    let dx = p[0] - prev[0];
+                    let dy = p[1] - prev[1];
+                    let dz = p[2] - prev[2];
+                    if dx * dx + dy * dy + dz * dz > 64.0 * 64.0 {
+                        self.position_jumps += 1;
+                    }
+                }
+                self.last_pos = Some(p);
+            }
+            None => {
+                self.last_pos = None;
+            }
+        }
+
+        // Dimension transitions (consecutive rows that both carry br_dimension).
+        match dim {
+            Some(d) => {
+                if prev_rows == 0 {
+                    self.first_dim = Some(d.to_string());
+                }
+                match &self.last_dim {
+                    Some(prev) if prev == d => {}
+                    Some(_) => {
+                        self.dimension_changes += 1;
+                        self.last_dim = Some(d.to_string());
+                    }
+                    None => {
+                        self.last_dim = Some(d.to_string());
+                    }
+                }
+            }
+            None => {
+                self.last_dim = None;
+            }
+        }
+    }
+
+    fn merge(&mut self, part: &QualityAcc) {
+        if part.rows == 0 {
+            return;
+        }
+        let rows_before = self.rows;
+
+        // Death edges across the shard boundary. `part.death_edges` counts a
+        // dead first row unconditionally; when concatenating after another
+        // part, replace that unconditional event with the real boundary edge.
+        if rows_before == 0 {
+            self.death_edges += part.death_edges;
+            self.first_dead = part.first_dead;
+        } else {
+            let part_first_dead = part.first_dead == Some(true);
+            let boundary_edge = self.last_dead == Some(false) && part_first_dead;
+            self.death_edges += part.death_edges - u64::from(part_first_dead)
+                + u64::from(boundary_edge);
+        }
+        self.dead_rows += part.dead_rows;
+        self.last_dead = part.last_dead;
+
+        // Idle runs.
+        self.idle_rows += part.idle_rows;
+        self.idle_max_run = self.idle_max_run.max(part.idle_max_run);
+        if rows_before > 0 {
+            self.idle_max_run = self
+                .idle_max_run
+                .max(self.idle_suffix_run + part.idle_prefix_run);
+        }
+        if rows_before == 0 {
+            self.idle_prefix_run = part.idle_prefix_run;
+        } else if self.idle_prefix_run == rows_before {
+            self.idle_prefix_run = rows_before + part.idle_prefix_run;
+        }
+        if part.idle_prefix_run == part.rows {
+            self.idle_suffix_run += part.rows;
+        } else {
+            self.idle_suffix_run = part.idle_suffix_run;
+        }
+
+        // Action runs (valid-action rows only).
+        if part.action_rows > 0 {
+            if self.action_rows == 0 {
+                self.action_changes = part.action_changes;
+                self.action_max_run = part.action_max_run;
+                self.action_prefix_run = part.action_prefix_run;
+                self.action_suffix_run = part.action_suffix_run;
+                self.action_first = part.action_first;
+                self.action_last = part.action_last;
+                self.action_rows = part.action_rows;
+            } else {
+                let same_boundary = self.action_last == part.action_first;
+                if !same_boundary {
+                    self.action_changes += 1;
+                }
+                self.action_changes += part.action_changes;
+                self.action_max_run = self.action_max_run.max(part.action_max_run);
+                if same_boundary {
+                    self.action_max_run = self
+                        .action_max_run
+                        .max(self.action_suffix_run + part.action_prefix_run);
+                    if self.action_prefix_run == self.action_rows {
+                        self.action_prefix_run = self.action_rows + part.action_prefix_run;
+                    }
+                    if part.action_prefix_run == part.action_rows {
+                        self.action_suffix_run += part.action_rows;
+                    } else {
+                        self.action_suffix_run = part.action_suffix_run;
+                    }
+                } else {
+                    self.action_suffix_run = part.action_suffix_run;
+                }
+                self.action_last = part.action_last;
+                self.action_rows += part.action_rows;
+            }
+        }
+
+        // Yaw sign reversals across the boundary.
+        self.yaw_reversals += part.yaw_reversals;
+        if let Some(b) = part.yaw_first_sign {
+            if let Some(a) = self.yaw_last_sign {
+                if a != b {
+                    self.yaw_reversals += 1;
+                }
+            }
+            if self.yaw_first_sign.is_none() {
+                self.yaw_first_sign = Some(b);
+            }
+            self.yaw_last_sign = part.yaw_last_sign;
+        }
+
+        // Position jump across the shard boundary.
+        self.position_jumps += part.position_jumps;
+        if rows_before == 0 {
+            self.first_pos = part.first_pos;
+        } else if let (Some(a), Some(b)) = (self.last_pos, part.first_pos) {
+            let dx = b[0] - a[0];
+            let dy = b[1] - a[1];
+            let dz = b[2] - a[2];
+            if dx * dx + dy * dy + dz * dz > 64.0 * 64.0 {
+                self.position_jumps += 1;
+            }
+        }
+        self.last_pos = part.last_pos;
+
+        // Dimension transition across the shard boundary.
+        self.dimension_changes += part.dimension_changes;
+        if rows_before == 0 {
+            self.first_dim = part.first_dim.clone();
+        } else if let (Some(a), Some(b)) = (&self.last_dim, &part.first_dim) {
+            if a != b {
+                self.dimension_changes += 1;
+            }
+        }
+        self.last_dim = part.last_dim.clone();
+
+        self.rows = rows_before + part.rows;
+    }
+
+    fn finish(self, rows: u64, valid_action_rows: u64, distinct_codes: usize) -> QualitySignals {
+        let mut alerts = Vec::new();
+        if self.death_edges >= QUALITY_DEATH_EVENTS
+            || (rows >= 100 && self.dead_rows * 100 >= rows * 5)
+        {
+            alerts.push(QualityAlert {
+                code: "frequent_deaths".into(),
+                message: format!(
+                    "{} death transition(s), {} dead row(s); check for repeated deaths or suicide farming",
+                    self.death_edges, self.dead_rows
+                ),
+            });
+        }
+        if self.idle_max_run >= QUALITY_IDLE_RUN_TICKS
+            || (rows >= 200 && self.idle_rows * 100 >= rows * 25)
+        {
+            alerts.push(QualityAlert {
+                code: "long_idle_stretch".into(),
+                message: format!(
+                    "{} idle row(s), longest idle run {} row(s); check for AFK or stalled input",
+                    self.idle_rows, self.idle_max_run
+                ),
+            });
+        }
+        if valid_action_rows >= 200
+            && (self.action_max_run * 100 >= valid_action_rows * 90 || distinct_codes <= 1)
+        {
+            alerts.push(QualityAlert {
+                code: "repetitive_action".into(),
+                message: format!(
+                    "longest identical-action run {} of {} valid-action row(s); check for macro/replay or spam",
+                    self.action_max_run, valid_action_rows
+                ),
+            });
+        }
+        if rows >= 200 && self.yaw_reversals * 100 >= rows * 50 {
+            alerts.push(QualityAlert {
+                code: "rapid_yaw_flailing".into(),
+                message: format!(
+                    "{} yaw direction reversal(s) across {} row(s); check for random flailing",
+                    self.yaw_reversals, rows
+                ),
+            });
+        }
+        if self.position_jumps >= QUALITY_POSITION_JUMPS {
+            alerts.push(QualityAlert {
+                code: "position_jumps".into(),
+                message: format!(
+                    "{} position jump(s) over 64 blocks; check for teleports, edits or glitches",
+                    self.position_jumps
+                ),
+            });
+        }
+        if self.dimension_changes >= QUALITY_DIMENSION_CHANGES {
+            alerts.push(QualityAlert {
+                code: "frequent_dimension_changes".into(),
+                message: format!(
+                    "{} dimension change(s); check for portal loops or world hopping",
+                    self.dimension_changes
+                ),
+            });
+        }
+        QualitySignals {
+            dead_rows: self.dead_rows,
+            death_events: self.death_edges,
+            idle_rows: self.idle_rows,
+            longest_idle_run: self.idle_max_run,
+            action_change_rows: self.action_changes,
+            longest_same_action_run: self.action_max_run,
+            yaw_reversals: self.yaw_reversals,
+            position_jumps: self.position_jumps,
+            dimension_changes: self.dimension_changes,
+            alerts,
+        }
     }
 }
 
@@ -102,6 +500,9 @@ pub struct ValidationReport {
     pub errors_dropped: u64,
     pub warnings: Vec<String>,
     pub action_dist: ActionDist,
+    /// Additive gameplay-quality signals (never affect `passed`/eligibility).
+    #[serde(default)]
+    pub quality_signals: QualitySignals,
     pub tick_hz: f64,
     pub meta_take_uid: Option<String>,
     pub meta_finalized: Option<bool>,
@@ -146,6 +547,7 @@ impl Default for ValidationReport {
             errors_dropped: 0,
             warnings: Vec::new(),
             action_dist: ActionDist::default(),
+            quality_signals: QualitySignals::default(),
             tick_hz: DEFAULT_TICK_HZ,
             meta_take_uid: None,
             meta_finalized: None,
@@ -245,7 +647,7 @@ fn derive_action(
     if controls_bool(controls, "sneak") {
         buttons |= 2;
     }
-    if controls_bool(controls, "aux1") {
+    if controls_bool(controls, "aux1") || controls_bool(controls, "sprint") {
         buttons |= 4;
     }
     if controls_bool(controls, "dig") {
@@ -421,23 +823,56 @@ fn list_shards(take_dir: &Path, errors: &mut Errors) -> Vec<(usize, PathBuf)> {
     out
 }
 
+#[derive(Default)]
+struct TypeTracker {
+    set: BTreeSet<String>,
+    order: Vec<String>,
+}
+
+impl TypeTracker {
+    fn track(&mut self, name: &str) {
+        if name.is_empty() || self.order.len() >= MAX_TRACKED_TYPES {
+            return;
+        }
+        if !self.set.contains(name) {
+            let owned = name.to_string();
+            self.set.insert(owned.clone());
+            self.order.push(owned);
+        }
+    }
+
+    fn merge(&mut self, order: &[String]) {
+        for name in order {
+            if self.order.len() >= MAX_TRACKED_TYPES {
+                break;
+            }
+            if !self.set.contains(name) {
+                self.set.insert(name.clone());
+                self.order.push(name.clone());
+            }
+        }
+        // `order` only feeds later merges and sorting; `set` is the final sorted view.
+    }
+}
+
 fn check_inventory(
     inv: &Value,
-    where_: &str,
+    file_label: &str,
+    line_no: u64,
     errors: &mut Errors,
-    items_out: &mut BTreeSet<String>,
+    items_out: &mut TypeTracker,
 ) -> u64 {
     let Some(obj) = inv.as_object() else {
-        errors.push(format!("{where_}: inventory_v2 is not an object"));
+        errors.push(format!("{file_label}:{line_no}: inventory_v2 is not an object"));
         return 0;
     };
     let main_size = obj.get("main_size").and_then(Value::as_u64).unwrap_or(0);
     let craft_size = obj.get("craft_size").and_then(Value::as_u64).unwrap_or(0);
     if main_size > 0 && main_size != 36 {
-        errors.push(format!("{where_}: main_size {main_size} (want 36)"));
+        errors.push(format!("{file_label}:{line_no}: main_size {main_size} (want 36)"));
     }
     if craft_size > 0 && craft_size != 9 {
-        errors.push(format!("{where_}: craft_size {craft_size} (want 9)"));
+        errors.push(format!("{file_label}:{line_no}: craft_size {craft_size} (want 9)"));
     }
     let mut stacks = 0u64;
     for (list, size) in [
@@ -452,7 +887,7 @@ fn check_inventory(
             Some(Value::Array(a)) => a.as_slice(),
             Some(_) => {
                 errors.push(format!(
-                    "{where_}: inventory_v2.{list} is neither an array nor null"
+                    "{file_label}:{line_no}: inventory_v2.{list} is neither an array nor null"
                 ));
                 &[]
             }
@@ -460,7 +895,7 @@ fn check_inventory(
         for item in items {
             stacks += 1;
             let Some(io) = item.as_object() else {
-                errors.push(format!("{where_}: {list} stack is not an object"));
+                errors.push(format!("{file_label}:{line_no}: {list} stack is not an object"));
                 continue;
             };
             let name = io.get("item").and_then(Value::as_str).unwrap_or("");
@@ -468,17 +903,15 @@ fn check_inventory(
             let slot = io.get("slot").and_then(Value::as_u64).unwrap_or(0);
             if name.is_empty() || count == 0 {
                 errors.push(format!(
-                    "{where_}: empty {list} stack at slot {slot}"
+                    "{file_label}:{line_no}: empty {list} stack at slot {slot}"
                 ));
             }
             if size > 0 && (slot == 0 || slot > size) {
                 errors.push(format!(
-                    "{where_}: {list} slot {slot} outside 1..={size}"
+                    "{file_label}:{line_no}: {list} slot {slot} outside 1..={size}"
                 ));
             }
-            if !name.is_empty() && items_out.len() < MAX_TRACKED_TYPES {
-                items_out.insert(name.to_string());
-            }
+            items_out.track(name);
         }
     }
     stacks
@@ -534,12 +967,650 @@ fn validate_vox16(v: &Value) -> (u64, Result<(), String>) {
     (tick, Ok(()))
 }
 
-/// Validate one extracted/read-only bundle work directory.
-pub fn validate_take(
+const DISTINCT_BITS_WORDS: usize = 1125; // 5*9*5*32*10 = 72,000 codes / 64
+
+#[inline]
+fn action_code_index(mv: i64, yaw: i64, pitch: i64, buttons: i64, hotbar: i64) -> usize {
+    ((((mv as usize) * 9 + yaw as usize) * 5 + pitch as usize) * 32 + buttons as usize) * 10
+        + hotbar as usize
+}
+
+fn merge_dist(dst: &mut ActionDist, src: &ActionDist) {
+    for i in 0..5 {
+        dst.mv[i] += src.mv[i];
+        dst.pitch[i] += src.pitch[i];
+        dst.buttons[i] += src.buttons[i];
+    }
+    for i in 0..9 {
+        dst.yaw[i] += src.yaw[i];
+    }
+    for i in 0..10 {
+        dst.slot[i] += src.slot[i];
+    }
+}
+
+struct ShardOutcome {
+    name: String,
+    errors: Vec<String>,
+    error_total: u64,
+    rows: u64,
+    max_tick: u64,
+    views: u64,
+    cubes: u64,
+    view_state_ok: u64,
+    moving_rows: u64,
+    looking_rows: u64,
+    jump_rows: u64,
+    dig_rows: u64,
+    place_rows: u64,
+    slot_rows: u64,
+    inventory_stacks: u64,
+    tick_gaps: u64,
+    gap_ticks: u64,
+    palette_mask: u32,
+    entity_types: Vec<String>,
+    item_types: Vec<String>,
+    dist: ActionDist,
+    distinct_bits: Vec<u64>,
+    previews: Vec<PreviewFrame>,
+    quality: QualityAcc,
+    // First parsed row boundary markers (indexed by total error count before
+    // the tick check and before the slot check, so boundary errors can be
+    // spliced into the exact sequential position during the ordered merge).
+    first_line_no: u64,
+    first_tick: Option<u64>,
+    first_hotbar9: usize,
+    first_tick_pos: u64,
+    first_slot_pos: u64,
+    last_tick: Option<u64>,
+    last_prev_slot: Option<(u64, u8, usize)>,
+    leak: Option<LeakPart>,
+}
+
+fn process_shard(path: &Path, preview_limit: usize, leak_enabled: bool) -> ShardOutcome {
+    let shard_name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "shard".into());
+    let file_label = format!("take/{shard_name}");
+    let mut errors = Errors::new();
+
+    let mut rows = 0u64;
+    let mut max_tick = 0u64;
+    let mut views = 0u64;
+    let mut cubes = 0u64;
+    let mut view_state_ok = 0u64;
+    let mut moving_rows = 0u64;
+    let mut looking_rows = 0u64;
+    let mut jump_rows = 0u64;
+    let mut dig_rows = 0u64;
+    let mut place_rows = 0u64;
+    let mut slot_rows = 0u64;
+    let mut inventory_stacks = 0u64;
+    let mut tick_gaps = 0u64;
+    let mut gap_ticks = 0u64;
+    let mut palette_mask = 0u32;
+    let mut entities = TypeTracker::default();
+    let mut item_types = TypeTracker::default();
+    let mut dist = ActionDist::default();
+    let mut distinct_bits = vec![0u64; DISTINCT_BITS_WORDS];
+    let mut previews: Vec<PreviewFrame> = Vec::new();
+    let mut quality = QualityAcc::default();
+    let mut prev_tick: Option<u64> = None;
+    let mut prev_slot: Option<(u64, u8, usize)> = None;
+    let mut buf: Vec<u8> = Vec::new();
+
+    let mut first_seen = false;
+    let mut first_line_no = 0u64;
+    let mut first_tick: Option<u64> = None;
+    let mut first_hotbar9 = 0usize;
+    let mut first_tick_pos = 0u64;
+    let mut first_slot_pos = 0u64;
+
+    let mut leak_col = if leak_enabled {
+        Some(Collector::new())
+    } else {
+        None
+    };
+    let mut leak_path_buf = String::new();
+
+    let opened = File::open(path);
+    let leak_scanned = opened.is_ok();
+    match opened {
+        Err(e) => {
+            errors.push(format!("{file_label}: unreadable ({})", e.kind()));
+        }
+        Ok(file) => {
+            let mut reader = BufReader::with_capacity(256 * 1024, file);
+            let mut line_no = 0u64;
+            loop {
+                let read = match crate::util::read_line_capped(&mut reader, &mut buf, MAX_LINE_BYTES)
+                {
+                    Ok(r) => r,
+                    Err(e) => {
+                        errors.push(format!(
+                            "{file_label}: read error after line {line_no}: {}",
+                            e.kind()
+                        ));
+                        break;
+                    }
+                };
+                match read {
+                    crate::util::CappedLine::Eof => break,
+                    crate::util::CappedLine::TooLong => {
+                        line_no += 1;
+                        errors.push(format!(
+                            "{file_label}:{line_no}: line exceeds the {MAX_LINE_BYTES} byte cap"
+                        ));
+                        continue;
+                    }
+                    crate::util::CappedLine::Line => {}
+                }
+                line_no += 1;
+                let text = match std::str::from_utf8(&buf) {
+                    Ok(t) => t,
+                    Err(_) => {
+                        if let Some(col) = leak_col.as_mut() {
+                            col.add(
+                                Severity::Warning,
+                                "non_utf8_row",
+                                &file_label,
+                                Some(line_no),
+                                "line is not valid UTF-8",
+                            );
+                        }
+                        errors.push(format!("{file_label}:{line_no}: line is not valid UTF-8"));
+                        continue;
+                    }
+                };
+                let line = text.trim();
+                if line.is_empty() {
+                    continue;
+                }
+                let parsed = serde_json::from_str::<Value>(line);
+                if let Some(col) = leak_col.as_mut() {
+                    let row_opt = parsed.as_ref().ok().filter(|v| v.is_object());
+                    leaks::scan_row_parsed(
+                        col,
+                        &file_label,
+                        line_no,
+                        line,
+                        row_opt,
+                        &mut leak_path_buf,
+                    );
+                }
+                let value: Value = match parsed {
+                    Ok(v) => v,
+                    Err(e) => {
+                        errors.push(format!("{file_label}:{line_no}: parse: {e}"));
+                        continue;
+                    }
+                };
+                let Some(obj) = value.as_object() else {
+                    errors.push(format!(
+                        "{file_label}:{line_no}: parse: row is not a JSON object"
+                    ));
+                    continue;
+                };
+                rows += 1;
+
+                let tick = obj.get("tick").and_then(Value::as_u64).unwrap_or(0);
+                let hotbar9 = obj.get("hotbar9").and_then(Value::as_u64).unwrap_or(0) as usize;
+                let is_first = !first_seen;
+                if is_first {
+                    first_seen = true;
+                    first_line_no = line_no;
+                    first_tick = Some(tick);
+                    first_hotbar9 = hotbar9;
+                }
+
+                // Authored hint fields must never be recorded (dataset.rs rule).
+                if ["task", "goal_dir", "goal_dist"]
+                    .iter()
+                    .any(|k| obj.get(*k).map(|v| !v.is_null()).unwrap_or(false))
+                {
+                    errors.push(format!(
+                        "{file_label}:{line_no}: authored hint field (task/goal_dir/goal_dist) must not be recorded"
+                    ));
+                }
+
+                // Schema-2 contract (stricter than dataset.rs, which ignores v).
+                let row_v = obj.get("v").and_then(Value::as_u64);
+                if row_v != Some(2) {
+                    errors.push(format!(
+                        "{file_label}:{line_no}: row schema v {row_v:?} (want 2)"
+                    ));
+                }
+
+                // Tick order (global across shards, merged in shard order).
+                // The cross-shard check runs after the row's local `tick 0`
+                // check, so record its splice position here.
+                if tick == 0 {
+                    errors.push(format!("{file_label}:{line_no}: tick 0 or missing"));
+                }
+                if is_first {
+                    first_tick_pos = errors.total();
+                }
+                if let Some(prev) = prev_tick {
+                    if tick == prev {
+                        errors.push(format!("{file_label}:{line_no}: duplicate tick {tick}"));
+                    } else if tick < prev {
+                        errors.push(format!(
+                            "{file_label}:{line_no}: tick went backwards {prev} -> {tick}"
+                        ));
+                    } else if tick > prev + 1 {
+                        tick_gaps += 1;
+                        gap_ticks += tick - prev - 1;
+                    }
+                }
+                prev_tick = Some(tick);
+                max_tick = max_tick.max(tick);
+
+                // Basic player state fields must be present and finite.
+                let pos_xyz: Option<[f64; 3]> = obj
+                    .get("pos")
+                    .and_then(Value::as_object)
+                    .and_then(|p| {
+                        let x = finite(p.get("x"))?;
+                        let y = finite(p.get("y"))?;
+                        let z = finite(p.get("z"))?;
+                        Some([x, y, z])
+                    });
+                if pos_xyz.is_none() {
+                    errors.push(format!(
+                        "{file_label}:{line_no}: pos missing or non-finite"
+                    ));
+                }
+                let hp_val = finite(obj.get("hp"));
+                if hp_val.is_none() {
+                    errors.push(format!(
+                        "{file_label}:{line_no}: hp missing or non-finite"
+                    ));
+                }
+
+                // Controls / look deltas.
+                let controls = match obj.get("controls") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::Object(m)) => Some(m),
+                    Some(_) => {
+                        errors.push(format!(
+                            "{file_label}:{line_no}: controls is not an object"
+                        ));
+                        None
+                    }
+                };
+                let dyaw = match obj.get("dyaw") {
+                    None | Some(Value::Null) => 0.0,
+                    Some(v) => match finite(Some(v)) {
+                        Some(f) => f,
+                        None => {
+                            errors.push(format!(
+                                "{file_label}:{line_no}: dyaw is not a finite number"
+                            ));
+                            0.0
+                        }
+                    },
+                };
+                let dpitch = match obj.get("dpitch") {
+                    None | Some(Value::Null) => 0.0,
+                    Some(v) => match finite(Some(v)) {
+                        Some(f) => f,
+                        None => {
+                            errors.push(format!(
+                                "{file_label}:{line_no}: dpitch is not a finite number"
+                            ));
+                            0.0
+                        }
+                    },
+                };
+                let c_up = controls_bool(controls, "up");
+                let c_down = controls_bool(controls, "down");
+                let c_left = controls_bool(controls, "left");
+                let c_right = controls_bool(controls, "right");
+                let c_jump = controls_bool(controls, "jump");
+                let c_sneak = controls_bool(controls, "sneak");
+                let c_aux1 =
+                    controls_bool(controls, "aux1") || controls_bool(controls, "sprint");
+                let c_dig = controls_bool(controls, "dig");
+                let c_place = controls_bool(controls, "place");
+                if c_up || c_down || c_left || c_right {
+                    moving_rows += 1;
+                }
+                if dyaw.abs() > 1e-9 || dpitch.abs() > 1e-9 {
+                    looking_rows += 1;
+                }
+                if c_jump {
+                    jump_rows += 1;
+                }
+                if c_dig {
+                    dig_rows += 1;
+                }
+                if c_place {
+                    place_rows += 1;
+                }
+
+                // Action: presence, integer types, ranges, agreement with controls.
+                let mut action_hotbar: Option<u8> = None;
+                let mut action_code: Option<u32> = None;
+                let mut yaw_sign: Option<i8> = None;
+                match obj.get("action").and_then(Value::as_object) {
+                    None => {
+                        errors.push(format!("{file_label}:{line_no}: missing action"));
+                    }
+                    Some(act) => {
+                        let keys = ["mv", "yaw", "pitch", "hotbar", "buttons"];
+                        let mut vals = [0i64; 5];
+                        let mut ok = true;
+                        for (i, key) in keys.iter().enumerate() {
+                            match act.get(*key).and_then(Value::as_i64) {
+                                Some(v) => vals[i] = v,
+                                None => {
+                                    ok = false;
+                                    errors.push(format!(
+                                        "{file_label}:{line_no}: action field {key} missing or not an integer"
+                                    ));
+                                }
+                            }
+                        }
+                        if ok {
+                            // keys order: mv, yaw, pitch, hotbar, buttons
+                            let (mv, yaw, pitch, hotbar_v, buttons) =
+                                (vals[0], vals[1], vals[2], vals[3], vals[4]);
+                            let in_range = (0..=4).contains(&mv)
+                                && (0..=8).contains(&yaw)
+                                && (0..=4).contains(&pitch)
+                                && (0..=31).contains(&buttons)
+                                && (0..=9).contains(&hotbar_v);
+                            if !in_range {
+                                errors.push(format!(
+                                    "{file_label}:{line_no}: action out of range mv={mv} yaw={yaw} pitch={pitch} buttons={buttons} hotbar={hotbar_v}"
+                                ));
+                            } else {
+                                let (dmv, dyaw_a, dpitch_a, dbuttons) =
+                                    derive_action(controls, dyaw, dpitch);
+                                if mv != dmv as i64
+                                    || yaw != dyaw_a as i64
+                                    || pitch != dpitch_a as i64
+                                    || buttons != dbuttons as i64
+                                {
+                                    errors.push(format!(
+                                        "{file_label}:{line_no}: action (mv={mv}, yaw={yaw}, pitch={pitch}, buttons={buttons}) does not match controls/dyaw/dpitch (derived mv={dmv}, yaw={dyaw_a}, pitch={dpitch_a}, buttons={dbuttons})"
+                                    ));
+                                }
+                                action_hotbar = Some(hotbar_v as u8);
+                                let code = action_code_index(mv, yaw, pitch, buttons, hotbar_v);
+                                action_code = Some(code as u32);
+                                distinct_bits[code >> 6] |= 1u64 << (code & 63);
+                                let ys = yaw - 4;
+                                yaw_sign = if ys > 0 {
+                                    Some(1)
+                                } else if ys < 0 {
+                                    Some(-1)
+                                } else {
+                                    None
+                                };
+                                if hotbar_v != 0 {
+                                    slot_rows += 1;
+                                }
+                                dist.mv[mv as usize] += 1;
+                                dist.yaw[yaw as usize] += 1;
+                                dist.pitch[pitch as usize] += 1;
+                                if buttons & 1 != 0 {
+                                    dist.buttons[0] += 1;
+                                }
+                                if buttons & 2 != 0 {
+                                    dist.buttons[1] += 1;
+                                }
+                                if buttons & 4 != 0 {
+                                    dist.buttons[2] += 1;
+                                }
+                                if buttons & 8 != 0 {
+                                    dist.buttons[3] += 1;
+                                }
+                                if buttons & 16 != 0 {
+                                    dist.buttons[4] += 1;
+                                }
+                                dist.slot[hotbar_v as usize] += 1;
+                            }
+                        }
+                    }
+                }
+                // Inventory sanity (dataset.rs check_inventory).
+                if let Some(inv) = obj.get("inventory_v2").filter(|v| !v.is_null()) {
+                    inventory_stacks +=
+                        check_inventory(inv, &file_label, line_no, &mut errors, &mut item_types);
+                }
+
+                // Eye view (48x27 rle2_v1): allocation-free validation for every
+                // frame, full decode only for the first preview frames.
+                let mut row_view_tick: Option<u64> = None;
+                match obj.get("view").filter(|v| !v.is_null()) {
+                    Some(view_val) => {
+                        views += 1;
+                        let server_time = finite(obj.get("server_time")).unwrap_or(0.0);
+                        let xp_present = obj.get("xp").map(|v| !v.is_null()).unwrap_or(false);
+                        if server_time > 0.0 && xp_present {
+                            view_state_ok += 1;
+                        }
+                        row_view_tick = obj.get("view_tick").and_then(Value::as_u64);
+                        match validate_view_rle_fast(view_val) {
+                            Ok(meta) => {
+                                palette_mask |= meta.palette_mask;
+                                if let Some(arr) = meta.entities_arr {
+                                    for e in arr {
+                                        if let Some(name) = e
+                                            .as_object()
+                                            .and_then(|o| o.get("name"))
+                                            .and_then(Value::as_str)
+                                        {
+                                            entities.track(name);
+                                        }
+                                    }
+                                }
+                                if row_view_tick != Some(meta.tick) {
+                                    errors.push(format!(
+                                        "{file_label}:{line_no}: view_tick {row_view_tick:?} != view.tick {}",
+                                        meta.tick
+                                    ));
+                                }
+                                if previews.len() < preview_limit {
+                                    match decode_view_rle(view_val) {
+                                        Ok(decoded) => previews.push(PreviewFrame::from_decoded(
+                                            decoded,
+                                            tick,
+                                            row_view_tick,
+                                        )),
+                                        Err(e) => errors.push(format!(
+                                            "{file_label}:{line_no}: view: {e}"
+                                        )),
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                errors.push(format!("{file_label}:{line_no}: view: {e}"))
+                            }
+                        }
+                    }
+                    None => {
+                        let has_view_tick = obj
+                            .get("view_tick")
+                            .map(|v| !v.is_null())
+                            .unwrap_or(false);
+                        if has_view_tick {
+                            errors.push(format!(
+                                "{file_label}:{line_no}: view_tick without view"
+                            ));
+                        }
+                    }
+                }
+                let _ = row_view_tick;
+
+                // Cube sample (vox16).
+                match obj.get("vox16").filter(|v| !v.is_null()) {
+                    Some(vox_val) => {
+                        cubes += 1;
+                        let (vox_tick, result) = validate_vox16(vox_val);
+                        if let Err(e) = result {
+                            errors.push(format!("{file_label}:{line_no}: vox16: {e}"));
+                        }
+                        if let Some(t) = obj.get("vox16_tick").and_then(Value::as_u64) {
+                            if vox_tick != 0 && vox_tick != t {
+                                errors.push(format!(
+                                    "{file_label}:{line_no}: vox16_tick {t} != vox16.tick {vox_tick}"
+                                ));
+                            }
+                        }
+                    }
+                    None => {
+                        let has_vox_tick = obj
+                            .get("vox16_tick")
+                            .map(|v| !v.is_null())
+                            .unwrap_or(false);
+                        if has_vox_tick {
+                            errors.push(format!(
+                                "{file_label}:{line_no}: vox16_tick without vox16"
+                            ));
+                        }
+                    }
+                }
+
+                // Additive gameplay-quality signals (never affect passed/eligibility).
+                let dead = obj
+                    .get("br_flags")
+                    .and_then(|f| f.get("dead"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+                    || hp_val.map(|h| h <= 0.0).unwrap_or(false);
+                let idle = !(c_up
+                    || c_down
+                    || c_left
+                    || c_right
+                    || c_jump
+                    || c_sneak
+                    || c_aux1
+                    || c_dig
+                    || c_place)
+                    && dyaw.abs() <= 1e-9
+                    && dpitch.abs() <= 1e-9
+                    && action_hotbar.map_or(true, |h| h == 0);
+                quality.observe(
+                    dead,
+                    idle,
+                    action_code,
+                    yaw_sign,
+                    pos_xyz,
+                    obj.get("br_dimension").and_then(Value::as_str),
+                );
+
+                // Slot label must match the next row's observed hotbar slot.
+                if is_first {
+                    first_slot_pos = errors.total();
+                }
+                if let Some((prev_row_tick, prev_action_hotbar, prev_hotbar9)) = prev_slot {
+                    let expected = if prev_action_hotbar != 0 {
+                        prev_action_hotbar as usize
+                    } else {
+                        prev_hotbar9
+                    };
+                    if hotbar9 != expected {
+                        errors.push(format!(
+                            "{file_label}:{line_no}: slot alignment at tick {prev_row_tick}: next hotbar9 {hotbar9} != expected {expected}"
+                        ));
+                    }
+                }
+                if let Some(hb) = action_hotbar {
+                    prev_slot = Some((tick, hb, hotbar9));
+                } else {
+                    prev_slot = None;
+                }
+            }
+        }
+    }
+
+    let error_total = errors.total();
+    let leak = leak_col.map(|c| c.into_part(leak_scanned));
+    ShardOutcome {
+        name: shard_name,
+        errors: errors.list,
+        error_total,
+        rows,
+        max_tick,
+        views,
+        cubes,
+        view_state_ok,
+        moving_rows,
+        looking_rows,
+        jump_rows,
+        dig_rows,
+        place_rows,
+        slot_rows,
+        inventory_stacks,
+        tick_gaps,
+        gap_ticks,
+        palette_mask,
+        entity_types: entities.order,
+        item_types: item_types.order,
+        dist,
+        distinct_bits,
+        previews,
+        quality,
+        first_line_no,
+        first_tick,
+        first_hotbar9,
+        first_tick_pos,
+        first_slot_pos,
+        last_tick: prev_tick,
+        last_prev_slot: prev_slot,
+        leak,
+    }
+}
+
+/// Insert cross-shard boundary errors into a shard's stored error prefix at
+/// the exact sequential positions (before the tick check and slot check of the
+/// shard's first parsed row), keeping the first `MAX_STORED_ERRORS`.
+fn splice_boundary_errors(
+    local: Vec<String>,
+    local_total: u64,
+    tick_pos: u64,
+    tick_err: Option<String>,
+    slot_pos: u64,
+    slot_err: Option<String>,
+) -> (Vec<String>, u64) {
+    let extra = u64::from(tick_err.is_some()) + u64::from(slot_err.is_some());
+    let total = local_total + extra;
+    if tick_err.is_none() && slot_err.is_none() {
+        return (local, total);
+    }
+    let mut out = Vec::with_capacity((local.len() + 2).min(MAX_STORED_ERRORS));
+    let len = local.len();
+    for i in 0..=len {
+        if i as u64 == tick_pos {
+            if let Some(e) = &tick_err {
+                if out.len() < MAX_STORED_ERRORS {
+                    out.push(e.clone());
+                }
+            }
+        }
+        if i as u64 == slot_pos {
+            if let Some(e) = &slot_err {
+                if out.len() < MAX_STORED_ERRORS {
+                    out.push(e.clone());
+                }
+            }
+        }
+        if i < len && out.len() < MAX_STORED_ERRORS {
+            out.push(local[i].clone());
+        }
+    }
+    (out, total)
+}
+
+fn validate_impl(
     work_dir: &Path,
     manifest: Option<&Value>,
     preview_limit: usize,
-) -> ValidationOutput {
+    leak_enabled: bool,
+) -> (ValidationOutput, Option<LeakReport>) {
     let mut errors = Errors::new();
     let mut warnings: Vec<String> = Vec::new();
     let meta = parse_meta(work_dir, &mut errors);
@@ -553,6 +1624,60 @@ pub fn validate_take(
             shards.len()
         ));
     }
+
+    let mut total_bytes = 0u64;
+    for (_, path) in &shards {
+        total_bytes += fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    }
+
+    // Run shard validation (and fused leak scanning) in parallel. Each worker
+    // returns an order-preserving partial result; the merge below replays the
+    // cross-shard tick/slot boundary rules in numeric shard order.
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .min(shards.len().max(1))
+        .max(1);
+    let mut ordered: Vec<(usize, ShardOutcome)> = Vec::with_capacity(shards.len());
+    if shards.len() <= 1 {
+        if let Some((_, path)) = shards.first() {
+            ordered.push((0, process_shard(path, preview_limit, leak_enabled)));
+        }
+    } else {
+        let next = AtomicUsize::new(0);
+        let (tx, rx) = mpsc::channel::<(usize, ShardOutcome)>();
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                let tx = tx.clone();
+                let next = &next;
+                let shards = &shards;
+                scope.spawn(move || loop {
+                    let idx = next.fetch_add(1, Ordering::Relaxed);
+                    if idx >= shards.len() {
+                        break;
+                    }
+                    let out = process_shard(&shards[idx].1, preview_limit, leak_enabled);
+                    if tx.send((idx, out)).is_err() {
+                        break;
+                    }
+                });
+            }
+            drop(tx);
+            for _ in 0..shards.len() {
+                match rx.recv() {
+                    Ok(item) => ordered.push(item),
+                    Err(_) => break,
+                }
+            }
+        });
+    }
+    ordered.sort_by_key(|(idx, _)| *idx);
+
+    // Merge partial results in shard order, replaying cross-shard error/gap
+    // checks at each shard's first parsed row.
+    let total_errors_before = errors.total();
+    let mut stored_errors: Vec<String> = errors.list.clone();
+    let mut total_errors = total_errors_before;
 
     let mut rows = 0u64;
     let mut ticks = 0u64;
@@ -568,366 +1693,122 @@ pub fn validate_take(
     let mut inventory_stacks = 0u64;
     let mut tick_gaps = 0u64;
     let mut gap_ticks = 0u64;
-    let mut total_bytes = 0u64;
-    let mut palette: BTreeSet<u32> = BTreeSet::new();
-    let mut entities: BTreeSet<String> = BTreeSet::new();
-    let mut item_types: BTreeSet<String> = BTreeSet::new();
+    let mut palette_mask = 0u32;
+    let mut entity_types = TypeTracker::default();
+    let mut item_types = TypeTracker::default();
     let mut dist = ActionDist::default();
-    let mut distinct_codes: BTreeSet<(i64, i64, i64, i64, i64)> = BTreeSet::new();
-    let mut preview: Vec<PreviewFrame> = Vec::new();
+    let mut distinct_bits = vec![0u64; DISTINCT_BITS_WORDS];
+    let mut previews: Vec<PreviewFrame> = Vec::new();
+    let mut quality = QualityAcc::default();
     let mut prev_tick: Option<u64> = None;
     let mut prev_slot: Option<(u64, u8, usize)> = None;
-    let mut buf: Vec<u8> = Vec::new();
+    let (mut leak_base, mut leak_scanned) = if leak_enabled {
+        let (col, n) = leaks::scan_manifest_and_meta(work_dir);
+        (Some(col), n)
+    } else {
+        (None, 0usize)
+    };
 
-    for (_, path) in &shards {
-        let shard_name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| "shard".into());
-        total_bytes += fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-        let file = match File::open(path) {
-            Ok(f) => f,
-            Err(e) => {
-                errors.push(format!("take/{shard_name}: unreadable ({})", e.kind()));
-                continue;
-            }
-        };
-        let mut reader = BufReader::new(file);
-        let mut line_no = 0u64;
-        loop {
-            let read = match crate::util::read_line_capped(&mut reader, &mut buf, MAX_LINE_BYTES) {
-                Ok(r) => r,
-                Err(e) => {
-                    errors.push(format!(
-                        "take/{shard_name}: read error after line {line_no}: {}",
-                        e.kind()
-                    ));
-                    break;
-                }
-            };
-            match read {
-                crate::util::CappedLine::Eof => break,
-                crate::util::CappedLine::TooLong => {
-                    line_no += 1;
-                    errors.push(format!(
-                        "take/{shard_name}:{line_no}: line exceeds the {MAX_LINE_BYTES} byte cap"
-                    ));
-                    continue;
-                }
-                crate::util::CappedLine::Line => {}
-            }
-            line_no += 1;
-            let text = match std::str::from_utf8(&buf) {
-                Ok(t) => t,
-                Err(_) => {
-                    errors.push(format!(
-                        "take/{shard_name}:{line_no}: line is not valid UTF-8"
-                    ));
-                    continue;
-                }
-            };
-            let line = text.trim();
-            if line.is_empty() {
-                continue;
-            }
-            let where_ = format!("take/{shard_name}:{line_no}");
-            let value: Value = match serde_json::from_str(line) {
-                Ok(v) => v,
-                Err(e) => {
-                    errors.push(format!("{where_}: parse: {e}"));
-                    continue;
-                }
-            };
-            let Some(obj) = value.as_object() else {
-                errors.push(format!("{where_}: parse: row is not a JSON object"));
-                continue;
-            };
-            rows += 1;
-
-            // Authored hint fields must never be recorded (dataset.rs rule).
-            if ["task", "goal_dir", "goal_dist"]
-                .iter()
-                .any(|k| obj.get(*k).map(|v| !v.is_null()).unwrap_or(false))
-            {
-                errors.push(format!(
-                    "{where_}: authored hint field (task/goal_dir/goal_dist) must not be recorded"
+    for (_idx, out) in ordered {
+        let mut tick_err: Option<String> = None;
+        if let (Some(prev), Some(cur)) = (prev_tick, out.first_tick) {
+            if cur == prev {
+                tick_err = Some(format!(
+                    "take/{}:{}: duplicate tick {cur}",
+                    out.name, out.first_line_no
                 ));
+            } else if cur < prev {
+                tick_err = Some(format!(
+                    "take/{}:{}: tick went backwards {prev} -> {cur}",
+                    out.name, out.first_line_no
+                ));
+            } else if cur > prev + 1 {
+                tick_gaps += 1;
+                gap_ticks += cur - prev - 1;
             }
-
-            // Schema-2 contract (stricter than dataset.rs, which ignores v).
-            let row_v = obj.get("v").and_then(Value::as_u64);
-            if row_v != Some(2) {
-                errors.push(format!("{where_}: row schema v {row_v:?} (want 2)"));
-            }
-
-            // Tick order (global across shards, therefore also per shard).
-            let tick = obj.get("tick").and_then(Value::as_u64).unwrap_or(0);
-            if tick == 0 {
-                errors.push(format!("{where_}: tick 0 or missing"));
-            }
-            if let Some(prev) = prev_tick {
-                if tick == prev {
-                    errors.push(format!("{where_}: duplicate tick {tick}"));
-                } else if tick < prev {
-                    errors.push(format!(
-                        "{where_}: tick went backwards {prev} -> {tick}"
-                    ));
-                } else if tick > prev + 1 {
-                    tick_gaps += 1;
-                    gap_ticks += tick - prev - 1;
-                }
-            }
-            prev_tick = Some(tick);
-            ticks = ticks.max(tick);
-
-            // Basic player state fields must be present and finite.
-            let pos_ok = obj
-                .get("pos")
-                .and_then(Value::as_object)
-                .map(|p| {
-                    ["x", "y", "z"]
-                        .iter()
-                        .all(|k| finite(p.get(*k)).is_some())
-                })
-                .unwrap_or(false);
-            if !pos_ok {
-                errors.push(format!("{where_}: pos missing or non-finite"));
-            }
-            if finite(obj.get("hp")).is_none() {
-                errors.push(format!("{where_}: hp missing or non-finite"));
-            }
-
-            // Controls / look deltas.
-            let controls = match obj.get("controls") {
-                None | Some(Value::Null) => None,
-                Some(Value::Object(m)) => Some(m),
-                Some(_) => {
-                    errors.push(format!("{where_}: controls is not an object"));
-                    None
-                }
-            };
-            let dyaw = match obj.get("dyaw") {
-                None | Some(Value::Null) => 0.0,
-                Some(v) => match finite(Some(v)) {
-                    Some(f) => f,
-                    None => {
-                        errors.push(format!("{where_}: dyaw is not a finite number"));
-                        0.0
-                    }
-                },
-            };
-            let dpitch = match obj.get("dpitch") {
-                None | Some(Value::Null) => 0.0,
-                Some(v) => match finite(Some(v)) {
-                    Some(f) => f,
-                    None => {
-                        errors.push(format!("{where_}: dpitch is not a finite number"));
-                        0.0
-                    }
-                },
-            };
-            let c_up = controls_bool(controls, "up");
-            let c_down = controls_bool(controls, "down");
-            let c_left = controls_bool(controls, "left");
-            let c_right = controls_bool(controls, "right");
-            if c_up || c_down || c_left || c_right {
-                moving_rows += 1;
-            }
-            if dyaw.abs() > 1e-9 || dpitch.abs() > 1e-9 {
-                looking_rows += 1;
-            }
-            if controls_bool(controls, "jump") {
-                jump_rows += 1;
-            }
-            if controls_bool(controls, "dig") {
-                dig_rows += 1;
-            }
-            if controls_bool(controls, "place") {
-                place_rows += 1;
-            }
-
-            // Action: presence, integer types, ranges, agreement with controls.
-            let mut action_hotbar: Option<u8> = None;
-            match obj.get("action").and_then(Value::as_object) {
-                None => {
-                    errors.push(format!("{where_}: missing action"));
-                }
-                Some(act) => {
-                    let keys = ["mv", "yaw", "pitch", "hotbar", "buttons"];
-                    let mut vals = [0i64; 5];
-                    let mut ok = true;
-                    for (i, key) in keys.iter().enumerate() {
-                        match act.get(*key).and_then(Value::as_i64) {
-                            Some(v) => vals[i] = v,
-                            None => {
-                                ok = false;
-                                errors.push(format!(
-                                    "{where_}: action field {key} missing or not an integer"
-                                ));
-                            }
-                        }
-                    }
-                    if ok {
-                        // keys order: mv, yaw, pitch, hotbar, buttons
-                        let (mv, yaw, pitch, hotbar_v, buttons) =
-                            (vals[0], vals[1], vals[2], vals[3], vals[4]);
-                        let in_range = (0..=4).contains(&mv)
-                            && (0..=8).contains(&yaw)
-                            && (0..=4).contains(&pitch)
-                            && (0..=31).contains(&buttons)
-                            && (0..=9).contains(&hotbar_v);
-                        if !in_range {
-                            errors.push(format!(
-                                "{where_}: action out of range mv={mv} yaw={yaw} pitch={pitch} buttons={buttons} hotbar={hotbar_v}"
-                            ));
-                        } else {
-                            let (dmv, dyaw_a, dpitch_a, dbuttons) =
-                                derive_action(controls, dyaw, dpitch);
-                            if mv != dmv as i64
-                                || yaw != dyaw_a as i64
-                                || pitch != dpitch_a as i64
-                                || buttons != dbuttons as i64
-                            {
-                                errors.push(format!(
-                                    "{where_}: action (mv={mv}, yaw={yaw}, pitch={pitch}, buttons={buttons}) does not match controls/dyaw/dpitch (derived mv={dmv}, yaw={dyaw_a}, pitch={dpitch_a}, buttons={dbuttons})"
-                                ));
-                            }
-                            action_hotbar = Some(hotbar_v as u8);
-                            if hotbar_v != 0 {
-                                slot_rows += 1;
-                            }
-                            dist.mv[mv as usize] += 1;
-                            dist.yaw[yaw as usize] += 1;
-                            dist.pitch[pitch as usize] += 1;
-                            if buttons & 1 != 0 {
-                                dist.buttons[0] += 1;
-                            }
-                            if buttons & 2 != 0 {
-                                dist.buttons[1] += 1;
-                            }
-                            if buttons & 4 != 0 {
-                                dist.buttons[2] += 1;
-                            }
-                            if buttons & 8 != 0 {
-                                dist.buttons[3] += 1;
-                            }
-                            if buttons & 16 != 0 {
-                                dist.buttons[4] += 1;
-                            }
-                            dist.slot[hotbar_v as usize] += 1;
-                            if distinct_codes.len() < 100_000 {
-                                distinct_codes.insert((mv, yaw, pitch, buttons, hotbar_v));
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Inventory sanity (dataset.rs check_inventory).
-            if let Some(inv) = obj.get("inventory_v2").filter(|v| !v.is_null()) {
-                inventory_stacks += check_inventory(inv, &where_, &mut errors, &mut item_types);
-            }
-
-            // Eye view (48x27 rle2_v1).
-            let mut row_view_tick: Option<u64> = None;
-            match obj.get("view").filter(|v| !v.is_null()) {
-                Some(view_val) => {
-                    views += 1;
-                    let server_time = finite(obj.get("server_time")).unwrap_or(0.0);
-                    let xp_present = obj.get("xp").map(|v| !v.is_null()).unwrap_or(false);
-                    if server_time > 0.0 && xp_present {
-                        view_state_ok += 1;
-                    }
-                    row_view_tick = obj.get("view_tick").and_then(Value::as_u64);
-                    match decode_view_rle(view_val) {
-                        Ok(decoded) => {
-                            for &code in &decoded.codes {
-                                if (1..=25).contains(&code) {
-                                    palette.insert((code - 1) as u32);
-                                }
-                            }
-                            for name in &decoded.entities {
-                                if !name.is_empty() && entities.len() < MAX_TRACKED_TYPES {
-                                    entities.insert(name.clone());
-                                }
-                            }
-                            if row_view_tick != Some(decoded.tick) {
-                                errors.push(format!(
-                                    "{where_}: view_tick {row_view_tick:?} != view.tick {}",
-                                    decoded.tick
-                                ));
-                            }
-                            if preview.len() < preview_limit {
-                                preview.push(PreviewFrame::from_decoded(
-                                    decoded,
-                                    tick,
-                                    row_view_tick,
-                                ));
-                            }
-                        }
-                        Err(e) => errors.push(format!("{where_}: view: {e}")),
-                    }
-                }
-                None => {
-                    let has_view_tick = obj
-                        .get("view_tick")
-                        .map(|v| !v.is_null())
-                        .unwrap_or(false);
-                    if has_view_tick {
-                        errors.push(format!("{where_}: view_tick without view"));
-                    }
-                }
-            }
-            let _ = row_view_tick;
-
-            // Cube sample (vox16).
-            match obj.get("vox16").filter(|v| !v.is_null()) {
-                Some(vox_val) => {
-                    cubes += 1;
-                    let (vox_tick, result) = validate_vox16(vox_val);
-                    if let Err(e) = result {
-                        errors.push(format!("{where_}: vox16: {e}"));
-                    }
-                    if let Some(t) = obj.get("vox16_tick").and_then(Value::as_u64) {
-                        if vox_tick != 0 && vox_tick != t {
-                            errors.push(format!(
-                                "{where_}: vox16_tick {t} != vox16.tick {vox_tick}"
-                            ));
-                        }
-                    }
-                }
-                None => {
-                    let has_vox_tick = obj
-                        .get("vox16_tick")
-                        .map(|v| !v.is_null())
-                        .unwrap_or(false);
-                    if has_vox_tick {
-                        errors.push(format!("{where_}: vox16_tick without vox16"));
-                    }
-                }
-            }
-
-            // Slot label must match the next row's observed hotbar slot.
-            let hotbar9 = obj.get("hotbar9").and_then(Value::as_u64).unwrap_or(0) as usize;
+        }
+        let mut slot_err: Option<String> = None;
+        if out.first_tick.is_some() {
             if let Some((prev_row_tick, prev_action_hotbar, prev_hotbar9)) = prev_slot {
                 let expected = if prev_action_hotbar != 0 {
                     prev_action_hotbar as usize
                 } else {
                     prev_hotbar9
                 };
-                if hotbar9 != expected {
-                    errors.push(format!(
-                        "{where_}: slot alignment at tick {prev_row_tick}: next hotbar9 {hotbar9} != expected {expected}"
+                if out.first_hotbar9 != expected {
+                    slot_err = Some(format!(
+                        "take/{}:{}: slot alignment at tick {prev_row_tick}: next hotbar9 {} != expected {expected}",
+                        out.name, out.first_line_no, out.first_hotbar9
                     ));
                 }
             }
-            if let Some(hb) = action_hotbar {
-                prev_slot = Some((tick, hb, hotbar9));
-            } else {
-                prev_slot = None;
+        }
+        // Only splice boundary errors for shards that actually have a first row.
+        let (tick_pos, slot_pos, tick_err, slot_err) = if out.first_tick.is_some() {
+            (
+                out.first_tick_pos,
+                out.first_slot_pos,
+                tick_err,
+                slot_err,
+            )
+        } else {
+            (0, 0, None, None)
+        };
+        let (shard_errors, shard_error_total) = splice_boundary_errors(
+            out.errors,
+            out.error_total,
+            tick_pos,
+            tick_err,
+            slot_pos,
+            slot_err,
+        );
+        total_errors += shard_error_total;
+        if stored_errors.len() < MAX_STORED_ERRORS {
+            let room = MAX_STORED_ERRORS - stored_errors.len();
+            stored_errors.extend(shard_errors.into_iter().take(room));
+        }
+
+        rows += out.rows;
+        ticks = ticks.max(out.max_tick);
+        views += out.views;
+        cubes += out.cubes;
+        view_state_ok += out.view_state_ok;
+        moving_rows += out.moving_rows;
+        looking_rows += out.looking_rows;
+        jump_rows += out.jump_rows;
+        dig_rows += out.dig_rows;
+        place_rows += out.place_rows;
+        slot_rows += out.slot_rows;
+        inventory_stacks += out.inventory_stacks;
+        tick_gaps += out.tick_gaps;
+        gap_ticks += out.gap_ticks;
+        palette_mask |= out.palette_mask;
+        entity_types.merge(&out.entity_types);
+        item_types.merge(&out.item_types);
+        merge_dist(&mut dist, &out.dist);
+        for (a, b) in distinct_bits.iter_mut().zip(out.distinct_bits.iter()) {
+            *a |= *b;
+        }
+        if previews.len() < preview_limit && !out.previews.is_empty() {
+            let room = preview_limit - previews.len();
+            previews.extend(out.previews.into_iter().take(room));
+        }
+        quality.merge(&out.quality);
+        if out.rows > 0 {
+            prev_tick = out.last_tick;
+            prev_slot = out.last_prev_slot;
+        }
+        if let Some(col) = leak_base.as_mut() {
+            if let Some(part) = out.leak {
+                if part.scanned {
+                    leak_scanned += 1;
+                }
+                col.merge_part(part);
             }
         }
     }
+    errors.list = stored_errors;
+    errors.dropped = total_errors.saturating_sub(errors.list.len() as u64);
 
     // ---- finalize derived statistics (same formulas as dataset.rs) ----
     let duration_s = ticks as f64 / meta.tick_hz;
@@ -996,7 +1877,12 @@ pub fn validate_take(
         errors.push("take has no ticks".into());
     }
 
-    dist.distinct_codes = distinct_codes.len();
+    let distinct_codes = distinct_bits
+        .iter()
+        .map(|w| w.count_ones() as usize)
+        .sum::<usize>();
+    dist.distinct_codes = distinct_codes;
+    let quality_signals = quality.finish(rows, dist.total(), distinct_codes);
 
     // ---- compare with report.json and manifest summaries ----
     let base_passed = errors.total() == 0 && rows > 0 && ticks > 0;
@@ -1125,7 +2011,10 @@ pub fn validate_take(
 
     let passed = base_passed && consistency.disagreements.is_empty();
 
-    ValidationReport {
+    let palette_ids: Vec<u32> = (0..25u32)
+        .filter(|i| palette_mask & (1u32 << i) != 0)
+        .collect();
+    let report = ValidationReport {
         passed,
         quality: meta.quality.clone(),
         rows,
@@ -1147,9 +2036,9 @@ pub fn validate_take(
         dig_rows,
         place_rows,
         slot_rows,
-        palette_ids: palette.into_iter().collect(),
-        entity_types: entities.into_iter().collect(),
-        item_types: item_types.into_iter().collect(),
+        palette_ids,
+        entity_types: entity_types.set.into_iter().collect(),
+        item_types: item_types.set.into_iter().collect(),
         inventory_stacks,
         bytes: total_bytes,
         bytes_per_row,
@@ -1160,13 +2049,36 @@ pub fn validate_take(
         errors_dropped: errors.dropped,
         warnings,
         action_dist: dist,
+        quality_signals,
         tick_hz: meta.tick_hz,
         meta_take_uid: meta.take_uid,
         meta_finalized: meta.finalized,
         consistency,
         validator_scope: VALIDATOR_SCOPE.to_string(),
     }
-    .into_output(preview)
+    .into_output(previews);
+    let leak_report = leak_base.map(|col| col.finish(leak_scanned));
+    (report, leak_report)
+}
+
+/// Validate one extracted/read-only bundle work directory.
+pub fn validate_take(
+    work_dir: &Path,
+    manifest: Option<&Value>,
+    preview_limit: usize,
+) -> ValidationOutput {
+    validate_impl(work_dir, manifest, preview_limit, false).0
+}
+
+/// Validate and leak-scan a work directory in one read/parse pass, returning
+/// the exact same reports as `validate_take` + `leaks::scan_leaks`.
+pub fn validate_take_with_leaks(
+    work_dir: &Path,
+    manifest: Option<&Value>,
+    preview_limit: usize,
+) -> (ValidationOutput, LeakReport) {
+    let (out, leaks) = validate_impl(work_dir, manifest, preview_limit, true);
+    (out, leaks.expect("leak scan requested"))
 }
 
 impl ValidationReport {
@@ -1480,6 +2392,69 @@ mod tests {
     }
 
     #[test]
+    fn sprint_and_aux1_are_equivalent_controls_for_buttons_and_idle() {
+        let mut files = good_files();
+        fixture::edit_row_at(&mut files, 3, |row| {
+            row["controls"]["aux1"] = serde_json::json!(false);
+            row["controls"]["sprint"] = serde_json::json!(true);
+            row["action"]["buttons"] = serde_json::json!(4);
+        })
+        .unwrap();
+        fixture::refresh_byte_summaries(&mut files).unwrap();
+        let o = validate_files(&files);
+        assert!(o.report.passed, "{:?} {:?}", o.report.errors, o.report.consistency.disagreements);
+
+        // A sprint control without the sprint button bit must fail just like aux1.
+        let mut files = good_files();
+        fixture::edit_row_at(&mut files, 3, |row| {
+            row["controls"]["aux1"] = serde_json::json!(false);
+            row["controls"]["sprint"] = serde_json::json!(true);
+            row["action"]["buttons"] = serde_json::json!(0);
+        })
+        .unwrap();
+        let o = validate_files(&files);
+        assert!(!o.report.passed);
+        assert!(has_error(&o, "action"), "{:?}", o.report.errors);
+
+        // The direct derivation helper accepts either spelling.
+        let aux1 = serde_json::json!({"aux1": true, "sprint": false});
+        let sprint = serde_json::json!({"aux1": false, "sprint": true});
+        let both = serde_json::json!({"aux1": true, "sprint": true});
+        for controls in [&aux1, &sprint, &both] {
+            assert_eq!(
+                derive_action(controls.as_object(), 0.0, 0.0).3,
+                4,
+                "{controls}"
+            );
+        }
+
+        // Sprinting with no movement or look input is not idle.
+        let mut files = fixture::build_files(&FixtureSpec {
+            rows: 200,
+            ..FixtureSpec::default()
+        })
+        .unwrap();
+        fixture::edit_rows(&mut files, |row| {
+            row["controls"] = serde_json::json!({
+                "up": false, "down": false, "left": false, "right": false,
+                "jump": false, "sneak": false, "aux1": false, "sprint": true,
+                "dig": false, "place": false
+            });
+            row["dyaw"] = serde_json::json!(0.0);
+            row["dpitch"] = serde_json::json!(0.0);
+            row["action"] = serde_json::json!({
+                "mv": 0, "yaw": 4, "pitch": 2, "buttons": 4, "hotbar": 0
+            });
+            row["hotbar9"] = serde_json::json!(1);
+        })
+        .unwrap();
+        fixture::refresh_byte_summaries(&mut files).unwrap();
+        let o = validate_files(&files);
+        assert!(o.report.passed, "{:?}", o.report.errors);
+        assert_eq!(o.report.quality_signals.idle_rows, 0);
+    }
+
+    #[test]
     fn bad_view_rle_and_view_contract_fail() {
         let cases: Vec<(&str, Box<dyn Fn(&mut Value)>)> = vec![
             (
@@ -1626,5 +2601,394 @@ mod tests {
         assert!(dis.iter().any(|d| d.source == "manifest.json take" && d.field == "rows"));
         assert!(dis.iter().any(|d| d.source == "manifest.json take" && d.field == "quality"));
         assert!(dis.iter().any(|d| d.source == "manifest.json validation" && d.field == "bytes"));
+    }
+
+    fn alert_codes(q: &QualitySignals) -> Vec<&str> {
+        q.alerts.iter().map(|a| a.code.as_str()).collect()
+    }
+
+    #[test]
+    fn good_fixture_has_no_quality_alerts_or_false_positives() {
+        let o = validate_files(&good_files());
+        let q = &o.report.quality_signals;
+        assert!(q.alerts.is_empty(), "{:?}", q.alerts);
+        assert_eq!(q.dead_rows, 0);
+        assert_eq!(q.death_events, 0);
+        assert_eq!(q.idle_rows, 0);
+        assert_eq!(q.longest_idle_run, 0);
+        assert_eq!(q.position_jumps, 0);
+        assert_eq!(q.dimension_changes, 0);
+        assert_eq!(q.action_change_rows, 23);
+        assert_eq!(q.longest_same_action_run, 1);
+        assert!(q.yaw_reversals > 0);
+    }
+
+    #[test]
+    fn quality_alerts_cover_deaths_jumps_and_dimensions_without_blocking() {
+        // Three rising death edges.
+        let mut files = good_files();
+        for tick in [2u64, 4, 6] {
+            fixture::edit_row_at(&mut files, tick, |row| {
+                row["br_flags"]["dead"] = serde_json::json!(true);
+            })
+            .unwrap();
+        }
+        fixture::refresh_byte_summaries(&mut files).unwrap();
+        let o = validate_files(&files);
+        assert!(o.report.passed, "{:?}", o.report.errors);
+        let q = &o.report.quality_signals;
+        assert_eq!(q.death_events, 3);
+        assert_eq!(q.dead_rows, 3);
+        assert!(alert_codes(q).contains(&"frequent_deaths"), "{:?}", q.alerts);
+
+        // Three or more consecutive-row teleports (> 64 blocks).
+        let mut files = good_files();
+        fixture::edit_rows(&mut files, |row| {
+            let tick = row["tick"].as_u64().unwrap();
+            row["pos"]["x"] = serde_json::json!(if tick % 2 == 0 { 1000.0 } else { 0.0 });
+        })
+        .unwrap();
+        fixture::refresh_byte_summaries(&mut files).unwrap();
+        let o = validate_files(&files);
+        assert!(o.report.passed, "{:?}", o.report.errors);
+        let q = &o.report.quality_signals;
+        assert!(q.position_jumps >= 3, "{q:?}");
+        assert!(alert_codes(q).contains(&"position_jumps"), "{:?}", q.alerts);
+
+        // Many dimension flips.
+        let mut files = good_files();
+        fixture::edit_rows(&mut files, |row| {
+            let tick = row["tick"].as_u64().unwrap();
+            row["br_dimension"] = serde_json::json!(if tick % 2 == 0 { "nether" } else { "overworld" });
+        })
+        .unwrap();
+        fixture::refresh_byte_summaries(&mut files).unwrap();
+        let o = validate_files(&files);
+        assert!(o.report.passed, "{:?}", o.report.errors);
+        let q = &o.report.quality_signals;
+        assert_eq!(q.dimension_changes, 23);
+        assert!(
+            alert_codes(q).contains(&"frequent_dimension_changes"),
+            "{:?}",
+            q.alerts
+        );
+    }
+
+    #[test]
+    fn quality_alerts_cover_idle_repetition_and_yaw_flailing() {
+        // 200 completely idle rows: long idle stretch and one repeated action.
+        let mut files = fixture::build_files(&FixtureSpec {
+            rows: 200,
+            ..FixtureSpec::default()
+        })
+        .unwrap();
+        fixture::edit_rows(&mut files, |row| {
+            row["controls"] = serde_json::json!({
+                "up": false, "down": false, "left": false, "right": false,
+                "jump": false, "sneak": false, "aux1": false, "dig": false, "place": false
+            });
+            row["dyaw"] = serde_json::json!(0.0);
+            row["dpitch"] = serde_json::json!(0.0);
+            row["action"] = serde_json::json!({
+                "mv": 0, "yaw": 4, "pitch": 2, "buttons": 0, "hotbar": 0
+            });
+            row["hotbar9"] = serde_json::json!(1);
+        })
+        .unwrap();
+        fixture::refresh_byte_summaries(&mut files).unwrap();
+        let o = validate_files(&files);
+        assert!(o.report.passed, "{:?}", o.report.errors);
+        let q = &o.report.quality_signals;
+        assert_eq!(q.idle_rows, 200);
+        assert_eq!(q.longest_idle_run, 200);
+        assert_eq!(q.action_change_rows, 0);
+        assert_eq!(q.longest_same_action_run, 200);
+        let codes = alert_codes(q);
+        assert!(codes.contains(&"long_idle_stretch"), "{:?}", q.alerts);
+        assert!(codes.contains(&"repetitive_action"), "{:?}", q.alerts);
+
+        // 200 rows holding the same movement input: repeated action only.
+        let mut files = fixture::build_files(&FixtureSpec {
+            rows: 200,
+            ..FixtureSpec::default()
+        })
+        .unwrap();
+        fixture::edit_rows(&mut files, |row| {
+            row["controls"] = serde_json::json!({
+                "up": true, "down": false, "left": false, "right": false,
+                "jump": false, "sneak": false, "aux1": false, "dig": false, "place": false
+            });
+            row["dyaw"] = serde_json::json!(0.0);
+            row["dpitch"] = serde_json::json!(0.0);
+            row["action"] = serde_json::json!({
+                "mv": 1, "yaw": 4, "pitch": 2, "buttons": 0, "hotbar": 0
+            });
+            row["hotbar9"] = serde_json::json!(1);
+        })
+        .unwrap();
+        fixture::refresh_byte_summaries(&mut files).unwrap();
+        let o = validate_files(&files);
+        assert!(o.report.passed, "{:?}", o.report.errors);
+        let q = &o.report.quality_signals;
+        assert_eq!(q.idle_rows, 0);
+        assert_eq!(q.longest_same_action_run, 200);
+        assert_eq!(alert_codes(q), vec!["repetitive_action"]);
+
+        // 200 rows of alternating yaw steps: rapid yaw flailing only.
+        let mut files = fixture::build_files(&FixtureSpec {
+            rows: 200,
+            ..FixtureSpec::default()
+        })
+        .unwrap();
+        fixture::edit_rows(&mut files, |row| {
+            let tick = row["tick"].as_u64().unwrap();
+            let positive = tick % 2 == 1;
+            row["controls"] = serde_json::json!({
+                "up": false, "down": false, "left": false, "right": false,
+                "jump": false, "sneak": false, "aux1": false, "dig": false, "place": false
+            });
+            row["dyaw"] = serde_json::json!(if positive { 0.02 } else { -0.02 });
+            row["dpitch"] = serde_json::json!(0.0);
+            row["action"] = serde_json::json!({
+                "mv": 0, "yaw": if positive { 5 } else { 3 }, "pitch": 2,
+                "buttons": 0, "hotbar": 0
+            });
+            row["hotbar9"] = serde_json::json!(1);
+        })
+        .unwrap();
+        fixture::refresh_byte_summaries(&mut files).unwrap();
+        let o = validate_files(&files);
+        assert!(o.report.passed, "{:?}", o.report.errors);
+        let q = &o.report.quality_signals;
+        assert_eq!(q.yaw_reversals, 199);
+        assert_eq!(q.action_change_rows, 199);
+        assert_eq!(q.longest_same_action_run, 1);
+        assert_eq!(alert_codes(q), vec!["rapid_yaw_flailing"]);
+    }
+
+    #[test]
+    fn quality_shard_merge_matches_sequential_observation() {
+        // (dead, idle, action, yaw sign, position, dimension)
+        type Step = (bool, bool, Option<u32>, Option<i8>, Option<[f64; 3]>, Option<&'static str>);
+        let steps: Vec<Step> = vec![
+            (true, false, Some(1), Some(1), Some([0.0, 0.0, 0.0]), Some("overworld")),
+            (false, true, Some(1), Some(-1), Some([100.0, 0.0, 0.0]), Some("overworld")),
+            (true, true, Some(1), Some(1), Some([100.0, 0.0, 0.0]), Some("nether")),
+            (false, true, Some(2), None, None, None),
+            (false, false, Some(2), Some(1), Some([300.0, 0.0, 0.0]), Some("nether")),
+            (false, true, Some(2), Some(1), Some([300.0, 1.0, 0.0]), Some("nether")),
+            (false, true, Some(2), Some(-1), Some([300.0, 1.0, 0.0]), Some("overworld")),
+            (false, true, Some(3), Some(-1), Some([300.0, 1.0, 0.0]), Some("overworld")),
+            (true, false, None, None, Some([300.0, 500.0, 0.0]), Some("end")),
+            (false, true, Some(3), Some(1), Some([300.0, 500.0, 0.0]), Some("end")),
+            (false, true, Some(3), Some(-1), Some([300.0, 500.0, 0.0]), Some("end")),
+            (false, false, Some(4), None, Some([1000.0, 0.0, 0.0]), Some("overworld")),
+        ];
+        let observe = |acc: &mut QualityAcc, slice: &[Step]| {
+            for &(dead, idle, action, yaw, pos, dim) in slice {
+                acc.observe(dead, idle, action, yaw, pos, dim);
+            }
+        };
+        let mut all = QualityAcc::default();
+        observe(&mut all, &steps);
+        let action_rows = steps.iter().filter(|s| s.2.is_some()).count() as u64;
+        let distinct: BTreeSet<u32> = steps.iter().filter_map(|s| s.2).collect();
+        let want = all.finish(steps.len() as u64, action_rows, distinct.len());
+        assert_eq!(want.death_events, 3);
+        assert!(want.alerts.iter().any(|a| a.code == "frequent_deaths"));
+        assert!(want.alerts.iter().any(|a| a.code == "position_jumps"));
+        let splits: Vec<Vec<usize>> = vec![
+            vec![1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+            vec![3, 2, 4, 3],
+            vec![6, 6],
+            vec![5, 7],
+            vec![2, 2, 2, 2, 2, 2],
+        ];
+        for chunks in splits {
+            let mut merged = QualityAcc::default();
+            let mut at = 0usize;
+            for len in &chunks {
+                let len = *len;
+                let mut part = QualityAcc::default();
+                observe(&mut part, &steps[at..at + len]);
+                merged.merge(&part);
+                at += len;
+            }
+            assert_eq!(at, steps.len());
+            let got = merged.finish(steps.len() as u64, action_rows, distinct.len());
+            assert_eq!(got, want, "split {chunks:?}");
+        }
+    }
+
+    #[test]
+    fn quality_signals_are_additive_and_old_reports_deserialize() {
+        let report = validate_files(&good_files()).report;
+        let mut v = serde_json::to_value(&report).unwrap();
+        assert!(v.get("quality_signals").is_some());
+        v.as_object_mut().unwrap().remove("quality_signals");
+        let old: ValidationReport = serde_json::from_value(v).unwrap();
+        assert_eq!(old.rows, 24);
+        assert_eq!(old.quality_signals, QualitySignals::default());
+        assert!(old.quality_signals.alerts.is_empty());
+
+        let partial: QualitySignals =
+            serde_json::from_value(serde_json::json!({"alerts": [{"code": "c", "message": "m"}]}))
+                .unwrap();
+        assert_eq!(partial.dead_rows, 0);
+        assert_eq!(partial.alerts.len(), 1);
+    }
+
+    #[test]
+    fn fused_leak_scan_matches_standalone_validation_and_leaks() {
+        let mut files = good_files();
+        fixture::edit_row_at(&mut files, 3, |row| {
+            row["note"] = serde_json::json!("private note");
+            row["diag"] = serde_json::json!("C:\\Users\\Alice\\AppData\\secret.txt");
+        })
+        .unwrap();
+        files
+            .get_mut("take/000002.jsonl")
+            .unwrap()
+            .extend_from_slice(b"{\"name\":\"raw\"\n\xff\xfe\n");
+        let mut meta: Value = serde_json::from_slice(&files["take/meta.json"]).unwrap();
+        meta["diag"] = serde_json::json!("C:\\Users\\Bob\\AppData\\x.txt");
+        files.insert("take/meta.json".into(), serde_json::to_vec_pretty(&meta).unwrap());
+
+        let dir = TempDir::new().unwrap();
+        fixture::write_folder(&files, dir.path()).unwrap();
+        let manifest = fixture::manifest_of(&files).ok();
+        let plain_out = validate_take(dir.path(), manifest.as_ref(), MAX_PREVIEW_FRAMES);
+        let plain_leaks = leaks::scan_leaks(dir.path());
+        let (fused_out, fused_leaks) =
+            validate_take_with_leaks(dir.path(), manifest.as_ref(), MAX_PREVIEW_FRAMES);
+        assert_eq!(
+            serde_json::to_value(&plain_out.report).unwrap(),
+            serde_json::to_value(&fused_out.report).unwrap()
+        );
+        assert_eq!(
+            serde_json::to_value(&plain_leaks).unwrap(),
+            serde_json::to_value(&fused_leaks).unwrap()
+        );
+        let preview_info = |o: &ValidationOutput| -> Value {
+            serde_json::to_value(o.preview.iter().map(|f| f.info()).collect::<Vec<_>>()).unwrap()
+        };
+        assert_eq!(preview_info(&plain_out), preview_info(&fused_out));
+        assert_eq!(fused_leaks.scanned_files, 9);
+        assert!(fused_leaks.critical_count >= 3, "{}", serde_json::to_string(&fused_leaks).unwrap());
+        assert!(
+            fused_leaks.findings.iter().any(|f| f.category == "row_note_field"),
+            "{:?}",
+            fused_leaks.findings
+        );
+        assert!(
+            fused_leaks.findings.iter().any(|f| f.category == "non_utf8_row"),
+            "{:?}",
+            fused_leaks.findings
+        );
+        assert!(
+            fused_leaks.findings.iter().any(|f| f.category == "meta_unexpected_field"),
+            "{:?}",
+            fused_leaks.findings
+        );
+    }
+
+    #[test]
+    fn parallel_validation_orders_cross_shard_errors_and_previews() {
+        // Clean 48-row fixture: first 8 previews span shard 1 (6 frames) and
+        // shard 2 (2 frames) in numeric shard/row order.
+        let files = fixture::build_files(&FixtureSpec {
+            rows: 48,
+            ..FixtureSpec::default()
+        })
+        .unwrap();
+        let o = validate_files(&files);
+        assert!(o.report.passed, "{:?}", o.report.errors);
+        let ticks: Vec<u64> = o.preview.iter().map(|f| f.tick).collect();
+        assert_eq!(ticks, vec![2, 6, 10, 14, 18, 22, 26, 30]);
+
+        // Cross-shard duplicate tick is spliced before later local errors and
+        // before the finalize-time missing-ticks error.
+        let mut files = fixture::build_files(&FixtureSpec {
+            rows: 48,
+            ..FixtureSpec::default()
+        })
+        .unwrap();
+        fixture::edit_row_at(&mut files, 25, |row| {
+            row["tick"] = serde_json::json!(24);
+        })
+        .unwrap();
+        let dir = TempDir::new().unwrap();
+        fixture::write_folder(&files, dir.path()).unwrap();
+        let manifest = fixture::manifest_of(&files).ok();
+        let a = validate_take(dir.path(), manifest.as_ref(), MAX_PREVIEW_FRAMES);
+        let b = validate_take(dir.path(), manifest.as_ref(), MAX_PREVIEW_FRAMES);
+        assert_eq!(
+            serde_json::to_value(&a.report).unwrap(),
+            serde_json::to_value(&b.report).unwrap()
+        );
+        assert_eq!(
+            a.report.errors,
+            vec![
+                "take/000002.jsonl:1: duplicate tick 24".to_string(),
+                "1 missing ticks, meta says 0 dropped".to_string(),
+            ],
+            "{:?}",
+            a.report.errors
+        );
+
+        // Cross-shard slot alignment error lands at the first row of shard 2.
+        let mut files = fixture::build_files(&FixtureSpec {
+            rows: 48,
+            ..FixtureSpec::default()
+        })
+        .unwrap();
+        fixture::edit_rows(&mut files, |row| {
+            if row["tick"].as_u64().unwrap() >= 25 {
+                row["hotbar9"] = serde_json::json!(7);
+            }
+        })
+        .unwrap();
+        let o = validate_files(&files);
+        assert_eq!(
+            o.report.errors,
+            vec![
+                "take/000002.jsonl:1: slot alignment at tick 24: next hotbar9 7 != expected 4"
+                    .to_string()
+            ],
+            "{:?}",
+            o.report.errors
+        );
+    }
+
+    #[test]
+    fn parallel_validation_splices_boundary_error_at_error_cap() {
+        let mut files = fixture::build_files(&FixtureSpec {
+            rows: 400,
+            ..FixtureSpec::default()
+        })
+        .unwrap();
+        fixture::edit_rows(&mut files, |row| {
+            let tick = row["tick"].as_u64().unwrap();
+            if (2..=200).contains(&tick) {
+                row["v"] = serde_json::json!(1);
+            }
+            if tick == 201 {
+                row["tick"] = serde_json::json!(200);
+            }
+        })
+        .unwrap();
+        let dir = TempDir::new().unwrap();
+        fixture::write_folder(&files, dir.path()).unwrap();
+        let manifest = fixture::manifest_of(&files).ok();
+        let a = validate_take(dir.path(), manifest.as_ref(), MAX_PREVIEW_FRAMES);
+        let b = validate_take(dir.path(), manifest.as_ref(), MAX_PREVIEW_FRAMES);
+        assert_eq!(a.report.errors, b.report.errors);
+        assert_eq!(a.report.errors.len(), MAX_STORED_ERRORS);
+        assert_eq!(a.report.errors_dropped, 1);
+        assert_eq!(
+            a.report.errors[MAX_STORED_ERRORS - 1],
+            "take/000002.jsonl:1: duplicate tick 200"
+        );
+        assert!(a.report.errors[0].contains("row schema v Some(1) (want 2)"));
     }
 }

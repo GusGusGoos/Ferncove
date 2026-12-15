@@ -29,14 +29,21 @@ Ferncove Recorder application
   project.
 
 Arimo and Cousine fonts
-  Apache License 2.0. Digitized data copyright (c) 2010-2012 Google
-  Corporation. The license text is in licenses/luanti-LICENSE.txt.
+  SIL Open Font License 1.1. Copyright 2018 The Noto Project Authors.
+  The license texts are in luanti/fonts/Arimo-LICENSE.txt and
+  luanti/fonts/Cousine-LICENSE.txt.
+
+DroidSansFallbackFull font
+  Apache License 2.0. Copyright 2012 The Android Open Source Project.
+  The license text is in luanti/fonts/DroidSansFallbackFull-LICENSE.txt
+  (license text also at https://www.apache.org/licenses/LICENSE-2.0).
 
 Rust dependencies
-  The recorder binary links open-source Rust crates. Their license texts
-  are available from https://crates.io and the corresponding crate
-  repositories. A release build should ship a generated third-party
-  license bundle (for example with cargo-about) before public distribution.
+  The recorder binary links open-source Rust crates. Their licenses and
+  source links are listed in the crate metadata on https://crates.io and in
+  the corresponding crate repositories. A consolidated crate license bundle
+  is not yet shipped with this package; generate one (for example with
+  cargo-about) if a complete crate license bundle is required.
 
 No warranty is provided. This notice is a packaging aid, not legal advice;
 review all licenses and source-offer obligations before distributing the ZIP.

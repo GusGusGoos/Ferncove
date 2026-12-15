@@ -1,0 +1,143 @@
+{
+  "bundle_id": "11111111-2222-4333-8444-555555555555",
+  "bundle_version": 1,
+  "collector": {
+    "platform": "windows-x64",
+    "protocol": 1,
+    "version": "0.1.0"
+  },
+  "consent": {
+    "accepted_at_utc": "2026-12-14T15:00Z",
+    "scope": [
+      "research",
+      "training",
+      "evaluation",
+      "derived_models"
+    ],
+    "text_sha256": "78dc2f363d5dd1fcd55aeff5646781d68700b51a01aa42e047a09aa6b77883b9",
+    "version": "1.0"
+  },
+  "contributor": {
+    "display_name_included": false,
+    "id": "99999999-8888-4777-8666-555555555555"
+  },
+  "created_at_utc": "2026-12-14T15:00Z",
+  "files": [
+    {
+      "bytes": 147,
+      "path": "LICENSE.txt",
+      "sha256": "78dc2f363d5dd1fcd55aeff5646781d68700b51a01aa42e047a09aa6b77883b9"
+    },
+    {
+      "bytes": 75,
+      "path": "PRIVACY.txt",
+      "sha256": "553fcbfe0cd6466702c8f24af6ce0992576700ccfc34ea2dedfba9db65f91e86"
+    },
+    {
+      "bytes": 191,
+      "path": "README.txt",
+      "sha256": "6fe5a6738f97140e27cbf50db9f67588d5f04ef13d91ffe4082ee1f308bfd241"
+    },
+    {
+      "bytes": 41,
+      "path": "THIRD-PARTY.txt",
+      "sha256": "3ca7f9e168275e744430ab7dceaa45222a34c058acaf5e4dda2a9a7072ddcde9"
+    },
+    {
+      "bytes": 34090,
+      "path": "take/000001.jsonl",
+      "sha256": "ec2de1f205ab8eeb602d2b17b430ae303b2d6f272295789cd3808567bf3c7da2"
+    },
+    {
+      "bytes": 34274,
+      "path": "take/000002.jsonl",
+      "sha256": "62b53b12e92cdd0b80a14c18349b1879343e6b08eddbe6b05766890b566faed1"
+    },
+    {
+      "bytes": 440,
+      "path": "take/meta.json",
+      "sha256": "c1537cda78515e5572adb00a1fbc9040e56d0a3c91ddf4ed5c60f0d48012a638"
+    },
+    {
+      "bytes": 266,
+      "path": "validation/report.json",
+      "sha256": "b07cb3aa24744488e24a7251bad539a3356531d1fd552c82f3a73e25007d6820"
+    }
+  ],
+  "format": "ferncove-bundle",
+  "game": {
+    "engine": "luanti",
+    "engine_version": "5.18.1",
+    "game": "mineclonia",
+    "game_version": "0.124.1",
+    "release": "0.1.0"
+  },
+  "included": {
+    "chat": false,
+    "display_name": false,
+    "logs": false,
+    "notes": false,
+    "quality_report": true,
+    "take": true,
+    "take_meta": true,
+    "world": false
+  },
+  "license": {
+    "id": "Ferncove-Data-Grant-1",
+    "text_sha256": "78dc2f363d5dd1fcd55aeff5646781d68700b51a01aa42e047a09aa6b77883b9"
+  },
+  "mods": {},
+  "redactions": {
+    "archive_paths_relative": true,
+    "player_entities_removed": true,
+    "removed_meta_fields": [
+      "player",
+      "note",
+      "notes",
+      "session_id",
+      "world_id",
+      "started",
+      "ended"
+    ],
+    "removed_row_fields": [
+      "name",
+      "t",
+      "note",
+      "quality",
+      "task",
+      "goal_dir",
+      "goal_dist"
+    ]
+  },
+  "schemas": {
+    "bridge": 2,
+    "row": 2,
+    "take": 2
+  },
+  "take": {
+    "duration_s": 1.2,
+    "quality": "good",
+    "recovered": false,
+    "rows": 24,
+    "take_uid": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+    "ticks": 24,
+    "world_id_included": false
+  },
+  "time_precision": "hour",
+  "validation": {
+    "bytes": 68364,
+    "cube_pct": 12.5,
+    "dropped": 0,
+    "duration_s": 1.2,
+    "errors": 0,
+    "passed": true,
+    "state_errors": 0,
+    "view_pct": 25.0,
+    "view_state_pct": 100.0,
+    "warnings": 0,
+    "write_errors": 0
+  },
+  "validator": {
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  }
+}

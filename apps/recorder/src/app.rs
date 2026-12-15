@@ -1,9 +1,10 @@
 use std::fs;
+use std::io::Write;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use eframe::egui;
 
 use crate::bundle::{privacy_sha256, CONSENT_VERSION, PRIVACY};
@@ -82,7 +83,12 @@ impl Core {
         core.sessions = SessionRecord::load_all(&core.data.root)?;
         core.orphan_cleanup();
         if let Some(world) = core.world.clone() {
-            let recovered = session::recover_world(&core.bundle, &world, &core.data);
+            let recovered = session::recover_world_with_sessions(
+                &core.bundle,
+                &world,
+                &core.data,
+                &core.sessions,
+            );
             if !recovered.is_empty() {
                 core.recovered_count = recovered.len();
                 core.sessions = SessionRecord::load_all(&core.data.root)?;
@@ -169,12 +175,14 @@ impl Core {
     }
 
     fn orphan_cleanup(&self) {
+        let mut acted = false;
         for s in &self.sessions {
             if !matches!(s.state.as_str(), "starting" | "recording" | "stopping") {
                 continue;
             }
             if let Some(pid) = s.server_pid {
                 if process::pid_alive(pid) && process::is_our_luanti(pid, &self.bundle) {
+                    acted = true;
                     if let Some(world) = self.world_for(&s.world_id) {
                         let id = crate::control::new_command_id("recover");
                         let _ = crate::control::write_command(
@@ -192,17 +200,21 @@ impl Core {
                         }
                     }
                     if process::pid_alive(pid) {
+                        acted = true;
                         let _ = process::terminate_pid(pid);
                     }
                 }
             }
             if let Some(pid) = s.client_pid {
                 if process::pid_alive(pid) && process::is_our_luanti(pid, &self.bundle) {
+                    acted = true;
                     let _ = process::terminate_pid(pid);
                 }
             }
         }
-        std::thread::sleep(Duration::from_millis(400));
+        if acted {
+            std::thread::sleep(Duration::from_millis(400));
+        }
     }
 
     pub fn world_for(&self, world_id: &str) -> Option<World> {
@@ -227,9 +239,17 @@ impl Core {
         if self.world.is_none() {
             self.create_world()?;
         }
-        let world = self.world.as_ref().unwrap().clone();
+        let world = self
+            .world
+            .as_ref()
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("no active world"))?;
         let new_world = !world.dir.join("map.sqlite").exists();
-        let session = self.world.as_mut().unwrap().next_session(&self.profile)?;
+        let session = self
+            .world
+            .as_mut()
+            .ok_or_else(|| anyhow::anyhow!("no active world"))?
+            .next_session(&self.profile)?;
         self.store_session(&session)?;
         match Runner::start(
             self.bundle.clone(),
@@ -254,10 +274,12 @@ impl Core {
         if let Some(pos) = self.sessions.iter().position(|s| s.session_id == session.session_id) {
             self.sessions[pos] = session.clone();
         } else {
-            self.sessions.push(session.clone());
+            // Keep the list ordered newest-first without re-sorting every save.
+            let pos = self
+                .sessions
+                .partition_point(|s| s.started_at > session.started_at);
+            self.sessions.insert(pos, session.clone());
         }
-        self.sessions.sort_by_key(|s| s.started_at);
-        self.sessions.reverse();
         Ok(())
     }
 
@@ -281,24 +303,63 @@ struct LockGuard {
     pid: u32,
 }
 
+fn lock_owner_alive(pid: u32) -> bool {
+    if !process::pid_alive(pid) {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        match process::process_image(pid) {
+            Some(image) => {
+                let name = image
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_ascii_lowercase())
+                    .unwrap_or_default();
+                name.contains("ferncove-recorder") || name.contains("ferncove_recorder")
+            }
+            None => false,
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        true
+    }
+}
+
 impl LockGuard {
     fn acquire(data: &DataPaths) -> Result<Self> {
         let path = data.lock();
         let pid = std::process::id();
-        if path.exists() {
-            if let Ok(text) = fs::read_to_string(&path) {
-                if let Ok(old) = text.trim().parse::<u32>() {
-                    if old != pid && process::pid_alive(old) {
-                        anyhow::bail!(
-                            "Ferncove Recorder is already running (process {old}). Close it first."
-                        );
+        for _ in 0..4 {
+            match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
+                Ok(mut f) => {
+                    f.write_all(pid.to_string().as_bytes())?;
+                    let _ = f.sync_all();
+                    return Ok(Self { path, pid });
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    if let Some(old) = fs::read_to_string(&path)
+                        .ok()
+                        .and_then(|t| t.trim().parse::<u32>().ok())
+                    {
+                        if old != pid && lock_owner_alive(old) {
+                            anyhow::bail!(
+                                "Ferncove Recorder is already running (process {old}). Close it first."
+                            );
+                        }
                     }
+                    let _ = fs::remove_file(&path);
+                }
+                Err(e) => {
+                    return Err(e).with_context(|| format!("create {}", path.display()));
                 }
             }
-            let _ = fs::remove_file(&path);
         }
-        fs::write(&path, pid.to_string())?;
-        Ok(Self { path, pid })
+        anyhow::bail!("could not create lock file {}", path.display())
     }
 }
 
@@ -440,9 +501,14 @@ impl App {
     }
 
     pub fn accept_consent(&mut self) {
-        self.core.profile.consent_version = CONSENT_VERSION.into();
-        self.core.profile.consent_accepted_at = now_secs();
-        let _ = self.core.profile.save(&self.core.data.root);
+        let mut updated = self.core.profile.clone();
+        updated.consent_version = CONSENT_VERSION.into();
+        updated.consent_accepted_at = now_secs();
+        if let Err(e) = updated.save(&self.core.data.root) {
+            self.error = Some(format!("Couldn't save your choice: {e:#}"));
+            return;
+        }
+        self.core.profile = updated;
         self.consent_checked = false;
         self.screen = if self.core.profile.display_name.trim().is_empty() {
             Screen::Name
@@ -463,13 +529,18 @@ impl App {
             self.error = Some("Keep your display name to 24 characters or fewer.".into());
             return;
         }
-        self.core.profile.display_name = name;
-        self.name_input = self.core.profile.display_name.clone();
-        if self.core.profile.consent_version.is_empty() {
-            self.core.profile.consent_version = CONSENT_VERSION.into();
-            self.core.profile.consent_accepted_at = now_secs();
+        let mut updated = self.core.profile.clone();
+        updated.display_name = name;
+        if updated.consent_version.is_empty() {
+            updated.consent_version = CONSENT_VERSION.into();
+            updated.consent_accepted_at = now_secs();
         }
-        let _ = self.core.profile.save(&self.core.data.root);
+        if let Err(e) = updated.save(&self.core.data.root) {
+            self.error = Some(format!("Couldn't save your name: {e:#}"));
+            return;
+        }
+        self.core.profile = updated;
+        self.name_input = self.core.profile.display_name.clone();
         self.error = None;
         if matches!(self.screen, Screen::Welcome | Screen::Name) {
             self.screen = Screen::Home;
@@ -488,10 +559,15 @@ impl App {
             self.error = Some("Please read and agree to the plain-language agreement.".into());
             return;
         }
-        self.core.profile.display_name = name;
-        self.core.profile.consent_version = CONSENT_VERSION.into();
-        self.core.profile.consent_accepted_at = now_secs();
-        let _ = self.core.profile.save(&self.core.data.root);
+        let mut updated = self.core.profile.clone();
+        updated.display_name = name;
+        updated.consent_version = CONSENT_VERSION.into();
+        updated.consent_accepted_at = now_secs();
+        if let Err(e) = updated.save(&self.core.data.root) {
+            self.error = Some(format!("Couldn't save your setup: {e:#}"));
+            return;
+        }
+        self.core.profile = updated;
         self.name_input = self.core.profile.display_name.clone();
         self.consent_checked = false;
         self.error = None;
@@ -603,8 +679,9 @@ impl App {
                     self.stop_hotkey();
                 }
                 Err(e) => {
+                    // Keep the runner alive and polled so the user can retry
+                    // or close the game instead of leaving a hidden process.
                     self.error = Some(format!("Could not ask the game to save: {e:#}"));
-                    self.phase = Phase::Error;
                 }
             }
         }
@@ -711,6 +788,7 @@ impl App {
                 .unwrap_or(false)
             {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.close_requested = true;
                 self.notice = Some("Finishing the export before closing.".into());
             }
         }
@@ -1075,17 +1153,42 @@ impl App {
             self.error = Some("This session is still running.".into());
             return;
         }
+        let exporting = self
+            .export_state
+            .as_ref()
+            .map(|e| e.session_id == id && e.result.is_none() && e.error.is_none())
+            .unwrap_or(false);
+        if exporting {
+            self.error = Some("Wait for the export to finish before deleting this session.".into());
+            return;
+        }
         if let Some(world) = self.core.world_for(&session.world_id) {
             if let Some(take) = session.take_path(&world.dir) {
-                let _ = fs::remove_dir_all(take);
+                if take.exists() {
+                    if let Err(e) = fs::remove_dir_all(&take) {
+                        self.error = Some(format!(
+                            "Couldn't delete the recording files: {e}. Nothing was removed from your library."
+                        ));
+                        return;
+                    }
+                }
             }
         }
-        let _ = fs::remove_file(
-            self.core
-                .data
-                .sessions
-                .join(format!("{}.json", session.session_id)),
-        );
+        let session_file = self
+            .core
+            .data
+            .sessions
+            .join(format!("{}.json", session.session_id));
+        match fs::remove_file(&session_file) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                self.error = Some(format!(
+                    "Couldn't delete the session record: {e}. Try again."
+                ));
+                return;
+            }
+        }
         self.core.sessions.retain(|s| s.session_id != id);
         if self.selected_session.as_deref() == Some(id) {
             self.selected_session = None;
@@ -1128,5 +1231,125 @@ impl eframe::App for App {
             r.abort();
         }
         self.runner = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+    use std::time::Instant;
+
+    fn write_min_bundle(root: &Path) {
+        fs::create_dir_all(root.join("luanti").join("bin")).unwrap();
+        fs::write(root.join("luanti").join("bin").join("luanti.exe"), b"luanti").unwrap();
+        fs::create_dir_all(root.join("tools")).unwrap();
+        fs::write(root.join("tools").join("ferncove.exe"), b"validator").unwrap();
+        for m in ferncove_recorder_bundled_mods() {
+            let dir = root.join("luanti").join("mods").join(m);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("mod.lua"), b"-- mod").unwrap();
+        }
+        fs::write(root.join("luanti").join("mods").join("mods_here.txt"), b"mods").unwrap();
+        let version = serde_json::json!({
+            "format": 1,
+            "release": crate::APP_VERSION,
+            "luanti": crate::LUANTI_VERSION,
+            "mineclonia": crate::MINECLONIA_VERSION,
+            "collector_protocol": crate::COLLECTOR_PROTOCOL,
+            "recorder_schema": crate::RECORDER_SCHEMA,
+            "bundle_format": crate::BUNDLE_FORMAT
+        });
+        fs::write(
+            root.join("VERSION.json"),
+            serde_json::to_vec_pretty(&version).unwrap(),
+        )
+        .unwrap();
+    }
+
+    fn ferncove_recorder_bundled_mods() -> [&'static str; 4] {
+        crate::BUNDLED_MODS
+    }
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "ferncove-app-{tag}-{}",
+            crate::model::new_uuid()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn core_load_without_orphans_does_not_sleep() {
+        let dir = temp_dir("load");
+        let bundle = dir.join("bundle");
+        write_min_bundle(&bundle);
+        let data = dir.join("data");
+        let t0 = Instant::now();
+        let core = Core::load(Some(bundle), Some(data), true).unwrap();
+        let elapsed = t0.elapsed();
+        assert_eq!(core.recovered_count, 0);
+        assert!(
+            elapsed < Duration::from_millis(350),
+            "Core::load took {:?}",
+            elapsed
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn store_session_keeps_newest_first_without_resorting() {
+        let dir = temp_dir("order");
+        let bundle = dir.join("bundle");
+        write_min_bundle(&bundle);
+        let data = dir.join("data");
+        let mut core = Core::load(Some(bundle), Some(data), true).unwrap();
+        let mut older = SessionRecord {
+            session_id: crate::model::new_id("ses"),
+            take_uid: crate::model::new_id("take"),
+            started_at: 100,
+            ..SessionRecord::default()
+        };
+        let newer = SessionRecord {
+            session_id: crate::model::new_id("ses"),
+            take_uid: crate::model::new_id("take"),
+            started_at: 300,
+            ..SessionRecord::default()
+        };
+        let middle = SessionRecord {
+            session_id: crate::model::new_id("ses"),
+            take_uid: crate::model::new_id("take"),
+            started_at: 200,
+            ..SessionRecord::default()
+        };
+        core.store_session(&older).unwrap();
+        core.store_session(&newer).unwrap();
+        core.store_session(&middle).unwrap();
+        let order: Vec<u64> = core.sessions.iter().map(|s| s.started_at).collect();
+        assert_eq!(order, vec![300, 200, 100]);
+        older.state = "review".into();
+        core.store_session(&older).unwrap();
+        let order: Vec<u64> = core.sessions.iter().map(|s| s.started_at).collect();
+        assert_eq!(order, vec![300, 200, 100]);
+        assert_eq!(core.sessions[2].state, "review");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lock_guard_recovers_stale_lock_and_cleans_up() {
+        let dir = temp_dir("lock");
+        let data = DataPaths::resolve(Some(dir.join("data"))).unwrap();
+        fs::write(data.lock(), b"not-a-pid").unwrap();
+        {
+            let _guard = LockGuard::acquire(&data).unwrap();
+            assert!(data.lock().is_file());
+            assert_eq!(
+                fs::read_to_string(data.lock()).unwrap(),
+                std::process::id().to_string()
+            );
+        }
+        assert!(!data.lock().exists());
+        let _ = fs::remove_dir_all(&dir);
     }
 }

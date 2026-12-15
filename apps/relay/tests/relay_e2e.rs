@@ -1089,6 +1089,184 @@ fn observer_writes_disconnected_on_invalid_payload_and_caps() {
 }
 
 #[test]
+fn delayed_request_after_accept_is_served() {
+    let server = start_in_memory(None);
+    let addr = server.addr();
+    for i in 0..3 {
+        let mut s = TcpStream::connect(addr).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        s.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
+        // The connection is accepted while the client is still quiet; the
+        // handler must stay blocking and wait for the request bytes.
+        thread::sleep(Duration::from_millis(25));
+        s.write_all(b"GET /v1/health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        s.flush().unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out)
+            .unwrap_or_else(|e| panic!("iter {i}: {e}"));
+        assert!(out.starts_with("HTTP/1.1 200"), "iter {i}: {out:?}");
+        assert!(out.contains("\"service\":\"ferncove-relay\""), "iter {i}: {out:?}");
+    }
+}
+
+#[test]
+fn out_of_process_stream_admin_changes_are_visible_through_http() {
+    let dir = temp_dir("admin_refresh");
+    let admin = AppState::open(Some(dir.clone())).unwrap();
+    let b1 = admin.create_stream("lab-a", "bot").unwrap();
+    let server = start_persistent(dir.clone(), Some(Arc::new(|_| {})));
+    let base = base_of(&server);
+    let agent = agent_long();
+
+    let sub1 = join_ok(&agent, &base, &b1);
+    let (st, _, body) = publish(
+        &agent,
+        &base,
+        &b1.stream_id,
+        Some(&b1.publish_token),
+        &single_wire(&b1.stream_id, "s1", 1, 1, "a"),
+    );
+    assert_eq!(st, 200, "{}", String::from_utf8_lossy(&body));
+
+    // Stream created by a separate admin AppState while the server runs.
+    let b2 = admin.create_stream("lab-b", "bot").unwrap();
+    let _sub2 = join_ok(&agent, &base, &b2);
+    let wire2 = single_wire(&b2.stream_id, "s2", 1, 1, "b");
+    let (st, _, body) = publish(&agent, &base, &b2.stream_id, Some(&b2.publish_token), &wire2);
+    assert_eq!(st, 200, "{}", String::from_utf8_lossy(&body));
+
+    // Out-of-process revocation is picked up by the running server.
+    assert!(admin.revoke_stream(&b1.stream_id).unwrap());
+    let (st, _, body) = publish(
+        &agent,
+        &base,
+        &b1.stream_id,
+        Some(&b1.publish_token),
+        &single_wire(&b1.stream_id, "s1", 2, 2, "late"),
+    );
+    assert_eq!((st, error_code(&body).as_str()), (403, "revoked"));
+    let (st, _, body) = observe_req(
+        &agent,
+        &base,
+        &b1.stream_id,
+        Some(&sub1),
+        "after=1&session=s1&wait_ms=0",
+    );
+    assert_eq!((st, error_code(&body).as_str()), (403, "revoked"));
+
+    // A later publish to b2 must not resurrect the revoked b1 on disk.
+    let wire2b = single_wire(&b2.stream_id, "s2", 2, 2, "b2");
+    let (st, _, body) = publish(&agent, &base, &b2.stream_id, Some(&b2.publish_token), &wire2b);
+    assert_eq!(st, 200, "{}", String::from_utf8_lossy(&body));
+    let disk: Value = serde_json::from_slice(&fs::read(dir.join("state.json")).unwrap()).unwrap();
+    assert_eq!(disk["streams"][&b1.stream_id]["revoked"], json!(true));
+    assert_eq!(
+        disk["streams"][&b2.stream_id]["current_session"]["high_water"],
+        json!(2)
+    );
+
+    server.stop();
+    drop(admin);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn join_and_save_refuses_redirects_without_forwarding_token() {
+    let target = TcpListener::bind("127.0.0.1:0").unwrap();
+    target.set_nonblocking(true).unwrap();
+    let target_addr = target.local_addr().unwrap();
+    let redirect = TcpListener::bind("127.0.0.1:0").unwrap();
+    let redirect_addr = redirect.local_addr().unwrap();
+    let handle = thread::spawn(move || {
+        let (mut sock, _) = redirect.accept().unwrap();
+        let mut buf = [0u8; 4096];
+        let _ = sock.read(&mut buf);
+        let loc = format!("http://{target_addr}/v1/join");
+        let resp = format!(
+            "HTTP/1.1 302 Found\r\nLocation: {loc}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        let _ = sock.write_all(resp.as_bytes());
+        let _ = sock.flush();
+    });
+    let token = random_token("mgj_").unwrap();
+    let stream = ferncove_relay::auth::random_stream_id().unwrap();
+    let cred = temp_file("redirect_cred");
+    let err = join_and_save(
+        &format!("http://{redirect_addr}"),
+        &stream,
+        &token,
+        "agent-1",
+        "nonce-1",
+        &cred,
+    )
+    .unwrap_err();
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains("302") || msg.to_ascii_lowercase().contains("redirect"),
+        "unexpected error: {msg}"
+    );
+    handle.join().unwrap();
+    thread::sleep(Duration::from_millis(100));
+    match target.accept() {
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+        Ok((mut s, _)) => {
+            let mut buf = [0u8; 4096];
+            let n = s.read(&mut buf).unwrap_or(0);
+            panic!(
+                "redirect was followed; forwarded request: {}",
+                String::from_utf8_lossy(&buf[..n])
+            );
+        }
+        Err(e) => panic!("target accept error: {e}"),
+    }
+    assert!(!cred.exists());
+}
+
+#[test]
+fn cli_observe_rejects_unsafe_polling_configs() {
+    let exe = env!("CARGO_BIN_EXE_ferncove-relay");
+    let missing_cred = temp_file("no_cred");
+    let state_out = temp_file("no_state");
+    let run = |extra: &[&str]| -> std::process::Output {
+        let mut cmd = std::process::Command::new(exe);
+        cmd.args([
+            "observe",
+            "--relay",
+            "http://127.0.0.1:9",
+            "--stream-id",
+            "st_00000000000000000000000000000000",
+            "--cred",
+            missing_cred.to_str().unwrap(),
+            "--state-out",
+            state_out.to_str().unwrap(),
+        ]);
+        cmd.args(extra);
+        cmd.output().unwrap()
+    };
+
+    let out = run(&["--stale-ms", "0"]);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("--stale-ms must be > 0"), "stderr={err}");
+
+    let out = run(&["--stale-ms", "1000", "--wait-ms", "0"]);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("--wait-ms must be > 0 unless --once is used"),
+        "stderr={err}"
+    );
+
+    // --once --wait-ms 0 passes flag validation and proceeds to cred load.
+    let out = run(&["--stale-ms", "1000", "--wait-ms", "0", "--once"]);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!err.contains("--wait-ms must be > 0"), "stderr={err}");
+    assert!(err.contains("cred"), "stderr={err}");
+}
+
+#[test]
 fn random_tokens_are_long_enough() {
     let p = random_token("mgp_").unwrap();
     let j = random_token("mgj_").unwrap();

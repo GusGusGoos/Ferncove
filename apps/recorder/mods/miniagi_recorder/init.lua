@@ -215,7 +215,9 @@ local function meta_of(rec)
     return {
         v = 2,
         schema = 2,
-        take = rec.take,
+        -- `take` is the stable take identity (same as take_uid) in exported
+        -- bundles and in schema-2 metadata; the local folder name stays rec.take.
+        take = rec.take_uid or rec.take,
         player = rec.player,
         quality = rec.quality,
         note = rec.note,
@@ -441,9 +443,8 @@ local function record_tick(rec, server_tick, player)
     end
     if not rec.fd then open_shard(rec) end
     if rec.fd then
-        local ok = rec.fd:write(text)
+        local ok = rec.fd:write(text, "\n")
         if ok then
-            rec.fd:write("\n")
             rec.lines = (rec.lines or 0) + 1
             -- Flush once per second: survives a crash without fsyncing 20x/s.
             if rec.lines % 20 == 0 then rec.fd:flush() end

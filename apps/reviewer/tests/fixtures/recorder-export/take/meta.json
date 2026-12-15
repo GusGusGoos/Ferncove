@@ -1,0 +1,20 @@
+{
+  "bridge_obs": "schema 2 player mode",
+  "convention": "state_before_control",
+  "dropped": 0,
+  "eye_hz": 5,
+  "finalized": true,
+  "quality": "good",
+  "quality_source": "auto",
+  "recovered": false,
+  "schema": 2,
+  "shards": 2,
+  "state_errors": 0,
+  "take": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+  "take_uid": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+  "tick_hz": 20,
+  "ticks": 24,
+  "v": 2,
+  "vox16_hz": 5,
+  "write_errors": 0
+}

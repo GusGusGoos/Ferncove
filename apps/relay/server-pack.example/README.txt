@@ -7,8 +7,8 @@ This folder is an example only.  Stage the actual pack with:
 
 It copies three source-only mods to dist/server-pack/mods/:
 
-    miniagi_agent      (from apps/recorder/mods, read-only source)
-    miniagi_bridge     (from apps/recorder/mods, read-only source)
+    miniagi_agent      (from apps/recorder/mods, canonical read-only source)
+    miniagi_bridge     (from apps/recorder/mods, canonical read-only source)
     ferncove_observer   (from apps/relay/mods)
 
 and writes VERSION.json and SHA256SUMS.txt.  No tokens, configs, worlds or

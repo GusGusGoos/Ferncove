@@ -1,12 +1,15 @@
+use std::collections::HashSet;
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::path::{Path, PathBuf};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+use std::path::Path;
 
 use anyhow::{Context, Result};
+use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::model::{
-    atomic_write_json, now_secs, SessionRecord, ValidationSummary,
+    atomic_write_json, is_safe_id, is_safe_take_dir, new_id, now_secs, SessionRecord,
+    ValidationSummary,
 };
 use crate::paths::{BundlePaths, DataPaths};
 use crate::validate::{self, Report};
@@ -72,18 +75,34 @@ fn meta_bool(meta: &Value, key: &str) -> Option<bool> {
 }
 
 fn truncate_partial(path: &Path) -> Result<bool> {
+    const CHUNK: u64 = 64 * 1024;
     let mut f = fs::File::open(path)?;
     let len = f.metadata()?.len();
-    let mut buf = vec![0u8; len as usize];
-    f.read_exact(&mut buf)?;
-    let Some(pos) = buf.iter().rposition(|b| *b == b'\n') else {
+    if len == 0 {
+        return Ok(false);
+    }
+    let mut buf = vec![0u8; CHUNK.min(len) as usize];
+    let mut pos = len;
+    let mut keep = None;
+    while pos > 0 {
+        let n = CHUNK.min(pos) as usize;
+        let start = pos - n as u64;
+        f.seek(SeekFrom::Start(start))?;
+        f.read_exact(&mut buf[..n])?;
+        if let Some(idx) = buf[..n].iter().rposition(|&b| b == b'\n') {
+            keep = Some(start + idx as u64 + 1);
+            break;
+        }
+        pos = start;
+    }
+    drop(f);
+    let Some(keep) = keep else {
         return Ok(false);
     };
-    let keep = pos + 1;
-    if keep < buf.len() {
-        let mut w = fs::OpenOptions::new().write(true).open(path)?;
-        w.set_len(keep as u64)?;
-        w.flush()?;
+    if keep < len {
+        let w = fs::OpenOptions::new().write(true).open(path)?;
+        w.set_len(keep)?;
+        w.sync_all()?;
     }
     Ok(true)
 }
@@ -104,7 +123,9 @@ pub fn repair_take(take_dir: &Path) -> Result<()> {
         }
     }
     for tmp in tmps {
-        let final_path = PathBuf::from(tmp.to_string_lossy().trim_end_matches(".tmp"));
+        let name = tmp.file_name().unwrap_or_default().to_string_lossy().to_string();
+        let final_name = name.strip_suffix(".tmp").unwrap_or(&name);
+        let final_path = tmp.with_file_name(final_name);
         if !truncate_partial(&tmp)? {
             let corrupt = tmp.with_extension("corrupt");
             let _ = fs::rename(&tmp, &corrupt);
@@ -141,35 +162,54 @@ pub fn repair_take(take_dir: &Path) -> Result<()> {
         anyhow::bail!("no complete .jsonl shards in {}", take_dir.display());
     }
 
+    #[derive(Deserialize, Default)]
+    struct RowScan {
+        #[serde(default)]
+        tick: Option<Value>,
+        #[serde(default)]
+        t: Option<Value>,
+    }
+
     let mut rows = 0u64;
     let mut max_tick = 0u64;
     let mut first_t = None;
     let mut last_t = None;
+    let mut line = String::new();
     for shard in &shards {
         let f = fs::File::open(shard)?;
-        let reader = BufReader::new(f);
-        for line in reader.lines() {
-            let line = line?;
-            if line.trim().is_empty() {
+        let mut reader = BufReader::with_capacity(256 * 1024, f);
+        loop {
+            line.clear();
+            if reader.read_line(&mut line)? == 0 {
+                break;
+            }
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
                 continue;
             }
             rows += 1;
-            if let Ok(v) = serde_json::from_str::<Value>(&line) {
-                if let Some(tick) = v.get("tick").and_then(|x| x.as_u64()) {
+            if let Ok(v) = serde_json::from_str::<RowScan>(trimmed) {
+                if let Some(tick) = v.tick.as_ref().and_then(|x| x.as_u64()) {
                     max_tick = max_tick.max(tick);
                 }
                 if first_t.is_none() {
-                    first_t = v.get("t").and_then(|x| x.as_u64());
+                    first_t = v.t.as_ref().and_then(|x| x.as_u64());
                 }
-                if let Some(t) = v.get("t").and_then(|x| x.as_u64()) {
+                if let Some(t) = v.t.as_ref().and_then(|x| x.as_u64()) {
                     last_t = Some(t);
                 }
             }
         }
     }
     let ticks = max_tick.max(rows);
-    let started = meta_u64(&old_meta, "started").or(first_t).unwrap_or_else(now_secs);
-    let ended = meta_u64(&old_meta, "ended").or(last_t).unwrap_or_else(now_secs);
+    let started = meta_u64(&old_meta, "started")
+        .filter(|v| *v != 0)
+        .or(first_t)
+        .unwrap_or_else(now_secs);
+    let ended = meta_u64(&old_meta, "ended")
+        .filter(|v| *v != 0)
+        .or(last_t)
+        .unwrap_or_else(now_secs);
     let quality = meta_str(&old_meta, "quality").unwrap_or_else(|| "untagged".into());
     let mut out = old_meta.clone();
     let obj = out
@@ -211,9 +251,16 @@ fn session_for_take(
     recovered: bool,
 ) -> Result<SessionRecord> {
     let rel = world.relative_take_dir(take)?;
-    let take_uid = meta_str(meta, "take_uid")
+    if !is_safe_take_dir(&rel) {
+        anyhow::bail!("unsafe take directory: {rel}");
+    }
+    let meta_take_uid = meta_str(meta, "take_uid").filter(|s| !s.trim().is_empty());
+    let meta_session_id = meta_str(meta, "session_id").filter(|s| is_safe_id(s));
+    let take_uid = meta_take_uid
+        .clone()
         .unwrap_or_else(|| crate::model::new_id("take"));
-    let session_id = meta_str(meta, "session_id")
+    let session_id = meta_session_id
+        .clone()
         .unwrap_or_else(|| crate::model::new_id("ses"));
     let player = meta_str(meta, "player").unwrap_or_else(|| "unknown".into());
     let mut s = SessionRecord {
@@ -239,6 +286,30 @@ fn session_for_take(
     if s.take_dir.is_some() {
         s.state = if report.usable() { s.state } else { "review".into() };
     }
+    // Persist generated identities so re-exports and later validation read the
+    // same take_uid/session_id instead of inventing new ones each time.  The
+    // schema-2 `take` identity must agree with `take_uid`; older raw metadata
+    // used the local folder name there.
+    let meta_take_matches = meta
+        .get("take")
+        .and_then(Value::as_str)
+        .map(|t| t == s.take_uid)
+        .unwrap_or(false);
+    if meta_take_uid.is_none() || meta_session_id.is_none() || !meta_take_matches {
+        let mut updated = meta.clone();
+        if let Some(o) = updated.as_object_mut() {
+            if meta_take_uid.is_none() {
+                o.insert("take_uid".into(), json!(s.take_uid));
+            }
+            if !meta_take_matches {
+                o.insert("take".into(), json!(s.take_uid));
+            }
+            if meta_session_id.is_none() {
+                o.insert("session_id".into(), json!(s.session_id));
+            }
+            write_meta_value(take, &updated)?;
+        }
+    }
     Ok(s)
 }
 
@@ -247,11 +318,21 @@ pub fn recover_world(
     world: &World,
     data_dir: &DataPaths,
 ) -> Vec<RecoveredTake> {
+    let sessions = SessionRecord::load_all(&data_dir.root).unwrap_or_default();
+    recover_world_with_sessions(bundle, world, data_dir, &sessions)
+}
+
+pub fn recover_world_with_sessions(
+    bundle: &BundlePaths,
+    world: &World,
+    data_dir: &DataPaths,
+    sessions: &[SessionRecord],
+) -> Vec<RecoveredTake> {
     let mut out = Vec::new();
-    let mut known: Vec<String> = SessionRecord::load_all(&data_dir.root)
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|s| s.take_dir)
+    let mut known: HashSet<String> = sessions
+        .iter()
+        .filter(|s| s.world_id.is_empty() || s.world_id == world.meta.world_id)
+        .filter_map(|s| s.take_dir.clone())
         .collect();
     let root = world.dir.join("recordings");
     if !root.is_dir() {
@@ -286,6 +367,15 @@ pub fn recover_world(
                 Err(_) => continue,
             };
             let meta = read_meta_value(&take);
+            let meta_session_id = meta_str(&meta, "session_id").filter(|s| is_safe_id(s));
+            let meta_take_uid = meta_str(&meta, "take_uid");
+            let existing = sessions.iter().find(|s| {
+                s.take_dir.as_deref() == Some(rel.as_str())
+                    && is_safe_id(&s.session_id)
+                    && (s.world_id.is_empty() || s.world_id == world.meta.world_id)
+            });
+            let existing_id = existing.map(|s| s.session_id.clone());
+            let existing_take_uid = existing.map(|s| s.take_uid.clone());
             let needs = take
                 .read_dir()
                 .map(|d| {
@@ -301,10 +391,8 @@ pub fn recover_world(
             match repair_take(&take).and_then(|_| {
                 let report = validate::run_check(bundle, &take)?;
                 let meta = read_meta_value(&take);
-                if report.usable()
-                    && meta_str(&meta, "quality").as_deref() != Some("bad")
-                    && meta_str(&meta, "quality").as_deref() != Some("good")
-                {
+                let quality = meta_str(&meta, "quality").unwrap_or_default();
+                if report.usable() && (quality.is_empty() || quality == "untagged") {
                     let mut m = meta.clone();
                     if let Some(o) = m.as_object_mut() {
                         o.insert("quality".into(), json!("good"));
@@ -313,9 +401,23 @@ pub fn recover_world(
                     write_meta_value(&take, &m)?;
                 }
                 let meta = read_meta_value(&take);
-                let session = session_for_take(world, &take, &meta, &report, true)?;
+                let mut session = session_for_take(world, &take, &meta, &report, true)?;
+                // If an earlier recovery attempt saved an error record for
+                // this take (meta has no IDs yet), reuse its IDs so the
+                // successful recovery replaces that record instead of
+                // creating a second session for the same take.
+                if meta_session_id.is_none() {
+                    if let Some(id) = &existing_id {
+                        session.session_id = id.clone();
+                    }
+                }
+                if meta_take_uid.is_none() {
+                    if let Some(uid) = &existing_take_uid {
+                        session.take_uid = uid.clone();
+                    }
+                }
                 session.save(&data_dir.root)?;
-                known.push(rel.clone());
+                known.insert(rel.clone());
                 Ok(RecoveredTake {
                     session,
                     report: Some(report),
@@ -324,9 +426,23 @@ pub fn recover_world(
             }) {
                 Ok(r) => out.push(r),
                 Err(e) => {
+                    let session_id = meta_session_id
+                        .clone()
+                        .or_else(|| existing_id.clone())
+                        .unwrap_or_else(|| new_id("ses"));
+                    let take_uid = meta_take_uid
+                        .clone()
+                        .or_else(|| existing_take_uid.clone())
+                        .unwrap_or_else(|| new_id("take"));
                     let session = SessionRecord {
+                        session_id,
+                        take_uid,
                         take_dir: Some(rel.clone()),
                         world_id: world.meta.world_id.clone(),
+                        started_at: meta_u64(&meta, "started").unwrap_or_else(now_secs),
+                        ended_at: meta_u64(&meta, "ended").unwrap_or_else(now_secs),
+                        quality: meta_str(&meta, "quality")
+                            .unwrap_or_else(|| "untagged".into()),
                         state: "review".into(),
                         recovered: true,
                         error: Some(format!("{e:#}")),
@@ -338,7 +454,7 @@ pub fn recover_world(
                         report: None,
                         error: Some(format!("{e:#}")),
                     });
-                    known.push(rel);
+                    known.insert(rel);
                 }
             }
         }
@@ -348,4 +464,144 @@ pub fn recover_world(
 
 pub fn summary(report: &Report) -> ValidationSummary {
     report.summary()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::new_uuid;
+    use crate::paths::DataPaths;
+    use crate::world::World;
+    use std::path::PathBuf;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ferncove-session-{tag}-{}", new_uuid()));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn truncate_partial_keeps_last_complete_line() {
+        let dir = temp_dir("truncate");
+        let path = dir.join("000001.jsonl.tmp");
+        fs::write(&path, b"{\"tick\":1}\n{\"tick\":2}\n{\"tick\":3").unwrap();
+        assert!(truncate_partial(&path).unwrap());
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "{\"tick\":1}\n{\"tick\":2}\n"
+        );
+
+        fs::write(&path, b"{\"tick\":1}\n{\"tick\":2}\n").unwrap();
+        assert!(truncate_partial(&path).unwrap());
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "{\"tick\":1}\n{\"tick\":2}\n"
+        );
+
+        fs::write(&path, b"no newline at all").unwrap();
+        assert!(!truncate_partial(&path).unwrap());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "no newline at all");
+
+        fs::write(&path, b"").unwrap();
+        assert!(!truncate_partial(&path).unwrap());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn truncate_partial_scans_across_chunk_boundaries() {
+        let dir = temp_dir("truncate-large");
+        let path = dir.join("000001.jsonl.tmp");
+        let mut data = vec![b'a'; 200 * 1024];
+        data[150 * 1024] = b'\n';
+        data.extend_from_slice(b"torn tail without newline");
+        fs::write(&path, &data).unwrap();
+        assert!(truncate_partial(&path).unwrap());
+        let len = fs::metadata(&path).unwrap().len();
+        assert_eq!(len, 150 * 1024 + 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn repair_take_truncates_torn_shard_and_finalizes_meta() {
+        let dir = temp_dir("repair");
+        fs::write(
+            dir.join("meta.json"),
+            br#"{"v":2,"schema":2,"take":"t1","started":100,"ended":0,"ticks":0,"shards":0,"quality":"untagged","finalized":false}"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.join("000001.jsonl.tmp"),
+            b"{\"tick\":1,\"t\":10}\n{\"tick\":2,\"t\":20}\n{\"tick\":3,\"t\":30",
+        )
+        .unwrap();
+        repair_take(&dir).unwrap();
+        assert!(!dir.join("000001.jsonl.tmp").exists());
+        let shard = fs::read_to_string(dir.join("000001.jsonl")).unwrap();
+        assert_eq!(shard.lines().count(), 2);
+        let meta = read_meta_value(&dir);
+        assert_eq!(meta["finalized"], json!(true));
+        assert_eq!(meta["recovered"], json!(true));
+        assert_eq!(meta["schema"], json!(2));
+        assert_eq!(meta["ticks"], json!(2));
+        assert_eq!(meta["shards"], json!(1));
+        assert_eq!(meta["started"], json!(100));
+        assert_eq!(meta["ended"], json!(20));
+        assert_eq!(meta["quality"], json!("untagged"));
+        assert!(dir.join("meta.pre-recovery.json").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn recover_world_error_sessions_get_unique_safe_ids() {
+        let dir = temp_dir("recover");
+        let data = DataPaths::resolve(Some(dir.join("data"))).unwrap();
+        let world = World::create(&data.root, 1).unwrap();
+        let bundle = BundlePaths {
+            root: dir.join("bundle"),
+            luanti_root: dir.join("bundle").join("luanti"),
+            luanti_exe: dir.join("bundle").join("luanti").join("bin").join("luanti.exe"),
+            validator: dir.join("bundle").join("tools").join("ferncove.exe"),
+            version_file: dir.join("bundle").join("VERSION.json"),
+            mods_root: dir.join("bundle").join("luanti").join("mods"),
+        };
+        let mut ids = Vec::new();
+        for name in ["bad-one", "bad-two"] {
+            let take = world.dir.join("recordings").join("pilot-test").join(name);
+            fs::create_dir_all(&take).unwrap();
+            fs::write(
+                take.join("meta.json"),
+                br#"{"v":2,"schema":2,"take":"t","started":1,"finalized":false}"#,
+            )
+            .unwrap();
+            let sessions = SessionRecord::load_all(&data.root).unwrap();
+            let recovered: Vec<RecoveredTake> =
+                recover_world_with_sessions(&bundle, &world, &data, &sessions);
+            let fresh: Vec<_> = recovered
+                .iter()
+                .filter(|r| r.session.take_dir.as_deref().unwrap_or("").ends_with(name))
+                .collect();
+            assert_eq!(fresh.len(), 1);
+            assert!(fresh[0].error.is_some());
+            let session = &fresh[0].session;
+            assert!(is_safe_id(&session.session_id));
+            assert!(session.session_id.starts_with("ses_"));
+            assert!(session.take_uid.starts_with("take_"));
+            assert!(!session.session_id.is_empty());
+            let saved = data
+                .sessions
+                .join(format!("{}.json", session.session_id));
+            assert!(saved.is_file());
+            ids.push(session.session_id.clone());
+        }
+        assert_ne!(ids[0], ids[1]);
+        // Retrying an unfinalized take reuses its session ID instead of
+        // leaving a trail of duplicate session records.
+        let sessions = SessionRecord::load_all(&data.root).unwrap();
+        assert_eq!(sessions.len(), 2);
+        let recovered = recover_world_with_sessions(&bundle, &world, &data, &sessions);
+        assert_eq!(recovered.len(), 2);
+        let sessions_after = SessionRecord::load_all(&data.root).unwrap();
+        assert_eq!(sessions_after.len(), 2);
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

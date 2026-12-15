@@ -135,26 +135,23 @@ pub fn command_path(world_dir: &Path) -> PathBuf {
     control_dir(world_dir).join("command.json")
 }
 
+fn read_optional_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e).with_context(|| format!("read {}", path.display())),
+    };
+    let value = serde_json::from_str(&text)
+        .with_context(|| format!("parse {}", path.display()))?;
+    Ok(Some(value))
+}
+
 pub fn read_status(world_dir: &Path) -> Result<Option<Status>> {
-    let path = status_path(world_dir);
-    if !path.is_file() {
-        return Ok(None);
-    }
-    let text = fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
-    let status: Status =
-        serde_json::from_str(&text).with_context(|| format!("parse {}", path.display()))?;
-    Ok(Some(status))
+    read_optional_json(&status_path(world_dir))
 }
 
 pub fn read_response(world_dir: &Path) -> Result<Option<Response>> {
-    let path = response_path(world_dir);
-    if !path.is_file() {
-        return Ok(None);
-    }
-    let text = fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
-    let response: Response =
-        serde_json::from_str(&text).with_context(|| format!("parse {}", path.display()))?;
-    Ok(Some(response))
+    read_optional_json(&response_path(world_dir))
 }
 
 pub fn write_command(
@@ -239,4 +236,34 @@ pub fn last_command_id(world_dir: &Path) -> Option<String> {
 
 pub fn stamp() -> u64 {
     now_secs()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_status_and_response_are_none() {
+        let dir = std::env::temp_dir().join(format!(
+            "ferncove-control-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        assert!(read_status(&dir).unwrap().is_none());
+        assert!(read_response(&dir).unwrap().is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn invalid_status_reports_parse_error() {
+        let dir = std::env::temp_dir().join(format!(
+            "ferncove-control-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(control_dir(&dir)).unwrap();
+        fs::write(status_path(&dir), b"{not json").unwrap();
+        let err = read_status(&dir).unwrap_err();
+        assert!(format!("{err:#}").contains("parse"));
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

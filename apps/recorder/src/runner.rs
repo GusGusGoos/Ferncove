@@ -74,6 +74,8 @@ pub struct Runner {
     client_close_requested: bool,
     stop_error: Option<String>,
     recording_saved: bool,
+    log_listening: process::LogMatcher,
+    log_regen: process::LogMatcher,
 }
 
 impl Runner {
@@ -121,6 +123,8 @@ impl Runner {
             client_close_requested: false,
             stop_error: None,
             recording_saved: false,
+            log_listening: process::LogMatcher::new("listening on"),
+            log_regen: process::LogMatcher::new("Completed regeneration"),
         })
     }
 
@@ -150,10 +154,9 @@ impl Runner {
         }
         match self.stage {
             RunStage::ServerStarting => {
-                if process::log_contains(&self.server_log, "listening on")
-                    && (!self.new_world
-                        || process::log_contains(&self.server_log, "Completed regeneration"))
-                {
+                let listening = self.log_listening.check(&self.server_log);
+                let regen_done = !self.new_world || self.log_regen.check(&self.server_log);
+                if listening && regen_done {
                     match process::spawn_client(
                         &self.bundle,
                         &self.client_conf,
@@ -237,11 +240,9 @@ impl Runner {
         if self.stop_stage.is_some() {
             return Ok(());
         }
-        self.stop_stage = Some(StopStage::SaveCommand);
-        self.stop_deadline = Some(Instant::now() + Duration::from_secs(20));
         if self.client.is_some() {
             let id = control::new_command_id("stop");
-            control::write_command(
+            match control::write_command(
                 &self.world.dir,
                 &id,
                 &self.session.session_id,
@@ -249,10 +250,27 @@ impl Runner {
                 Some(&self.session.take_uid),
                 Some("good"),
                 Some("collector_stop"),
-            )?;
-            self.stop_command = Some(id);
+            ) {
+                Ok(()) => {
+                    self.stop_command = Some(id);
+                    self.stop_stage = Some(StopStage::SaveCommand);
+                    self.stop_deadline = Some(Instant::now() + Duration::from_secs(20));
+                }
+                Err(e) => {
+                    // Still try a graceful client close; the recorder saves on
+                    // player leave and on server shutdown. Never get stuck with
+                    // no stop stage set.
+                    self.stop_error = Some(format!(
+                        "could not send the stop command ({e:#}); closing the game instead"
+                    ));
+                    self.request_client_close();
+                    self.stop_stage = Some(StopStage::CloseClient);
+                    self.stop_deadline = Some(Instant::now() + Duration::from_secs(10));
+                }
+            }
         } else {
             self.stop_stage = Some(StopStage::Shutdown);
+            self.stop_deadline = Some(Instant::now() + Duration::from_secs(10));
         }
         Ok(())
     }
@@ -330,10 +348,20 @@ impl Runner {
                 StopEvent::InProgress("Closing the game".into())
             }
             StopStage::Shutdown => {
+                if self.stop_deadline.map(|d| Instant::now() > d).unwrap_or(false) {
+                    process::kill_child(&mut self.server);
+                    self.stop_error = Some("the server had to be stopped".into());
+                    self.stop_stage = Some(StopStage::Done);
+                    return self.finish();
+                }
                 if !self.shutdown_sent {
                     self.send_shutdown();
                 }
-                StopEvent::InProgress("Shutting down the world".into())
+                if self.stop_stage == Some(StopStage::Done) {
+                    self.finish()
+                } else {
+                    StopEvent::InProgress("Shutting down the world".into())
+                }
             }
             StopStage::WaitServer => {
                 if let Ok(Some(_)) = self.server.try_wait() {
@@ -368,7 +396,7 @@ impl Runner {
         }
         self.shutdown_sent = true;
         let id = control::new_command_id("shutdown");
-        if control::write_command(
+        match control::write_command(
             &self.world.dir,
             &id,
             &self.session.session_id,
@@ -376,13 +404,19 @@ impl Runner {
             Some(&self.session.take_uid),
             None,
             Some("collector_shutdown"),
-        )
-        .is_ok()
-        {
-            self.stop_stage = Some(StopStage::WaitServer);
-            self.stop_deadline = Some(Instant::now() + Duration::from_secs(30));
-        } else {
-            self.stop_stage = Some(StopStage::Shutdown);
+        ) {
+            Ok(()) => {
+                self.stop_stage = Some(StopStage::WaitServer);
+                self.stop_deadline = Some(Instant::now() + Duration::from_secs(30));
+            }
+            Err(e) => {
+                // Never loop forever waiting for a command that was never sent.
+                self.stop_error = Some(format!(
+                    "the server had to be stopped ({e:#})"
+                ));
+                process::kill_child(&mut self.server);
+                self.stop_stage = Some(StopStage::Done);
+            }
         }
     }
 

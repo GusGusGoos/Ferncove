@@ -89,10 +89,25 @@ pub fn check_json_limits(root: &Value) -> VResult<()> {
     Ok(())
 }
 
+/// Parse and validate a raw schema-2 player state JSON document, returning
+/// `(player_name, tick)` from the same parse (avoids parsing twice when the
+/// relay checks the configured player or the observer extracts mirror
+/// metadata).
+pub fn validate_player_state_str_meta(text: &str) -> VResult<(String, u64)> {
+    let value: Value = serde_json::from_str(text).map_err(|_| ValidationError("invalid_json"))?;
+    validate_player_state(&value)?;
+    let name = value
+        .get("player_name")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let tick = value.get("tick").and_then(Value::as_u64).unwrap_or(0);
+    Ok((name, tick))
+}
+
 /// Parse and validate a raw schema-2 player state JSON document.
 pub fn validate_player_state_str(text: &str) -> VResult<()> {
-    let value: Value = serde_json::from_str(text).map_err(|_| ValidationError("invalid_json"))?;
-    validate_player_state(&value)
+    validate_player_state_str_meta(text).map(|_| ())
 }
 
 /// Validate an already parsed JSON value as a schema-2 player state.
@@ -570,19 +585,21 @@ fn validate_view(v: &Value, state_tick: u64, top_view_tick: Option<u64>) -> VRes
         }
     }
     let max_code = 25i64 + entities.len() as i64;
-    let ids = decode_view_runs(m.get("id_runs"), cells, "bad_view_id_runs")?;
-    for &code in &ids {
-        if code > max_code {
-            return err("view_entity_code_oob");
-        }
-    }
-    let dists = decode_view_runs(m.get("dist_runs"), cells, "bad_view_dist_runs")?;
+    check_view_runs(
+        m.get("id_runs"),
+        cells,
+        "bad_view_id_runs",
+        max_code,
+        "view_entity_code_oob",
+    )?;
     let max_q = (range * 4.0).round() as i64;
-    for &q in &dists {
-        if q > max_q {
-            return err("view_distance_oob");
-        }
-    }
+    check_view_runs(
+        m.get("dist_runs"),
+        cells,
+        "bad_view_dist_runs",
+        max_q,
+        "view_distance_oob",
+    )?;
     if let Some(ms) = m.get("ms") {
         let x = finite_f64(ms, "bad_view_ms")?;
         if !(0.0..=60_000.0).contains(&x) {
@@ -605,10 +622,16 @@ fn pair_u64(m: &serde_json::Map<String, Value>, key: &'static str) -> VResult<[u
     Ok([x, y])
 }
 
-/// Decode an `[count, value, ...]` RLE stream, enforcing even length, a
-/// bounded pair count, non-negative values and an exact sum of `cells`.
-/// Returns the expanded values so callers can range-check them.
-fn decode_view_runs(v: Option<&Value>, cells: usize, code: &'static str) -> VResult<Vec<i64>> {
+/// Validate an `[count, value, ...]` RLE stream without expanding it into a
+/// temporary cell vector: enforce even length, a bounded pair count,
+/// non-negative values, an exact sum of `cells`, and finally the value cap.
+fn check_view_runs(
+    v: Option<&Value>,
+    cells: usize,
+    code: &'static str,
+    max_value: i64,
+    oob_code: &'static str,
+) -> VResult<()> {
     let runs = v
         .and_then(Value::as_array)
         .ok_or(ValidationError(code))?;
@@ -619,20 +642,26 @@ fn decode_view_runs(v: Option<&Value>, cells: usize, code: &'static str) -> VRes
     if runs.len() / 2 > cells {
         return err(code);
     }
-    let mut out = Vec::with_capacity(cells);
+    let mut sum = 0usize;
     for pair in runs.chunks_exact(2) {
         let count = int_nonneg(&pair[0], code)?;
-        let value = int_nonneg(&pair[1], code)?;
+        let _ = int_nonneg(&pair[1], code)?;
         let count = usize::try_from(count).map_err(|_| ValidationError(code))?;
-        if count > cells - out.len() {
+        if count > cells - sum {
             return err(code);
         }
-        out.resize(out.len() + count, value);
+        sum += count;
     }
-    if out.len() != cells {
+    if sum != cells {
         return err(code);
     }
-    Ok(out)
+    for pair in runs.chunks_exact(2) {
+        let value = int_nonneg(&pair[1], oob_code)?;
+        if value > max_value {
+            return err(oob_code);
+        }
+    }
+    Ok(())
 }
 
 fn int_nonneg(v: &Value, code: &'static str) -> VResult<i64> {
@@ -733,11 +762,15 @@ fn validate_vox16(v: &Value, state_tick: u64) -> VResult<()> {
 /// stale or delivers invalid data.  It contains only observation-schema fields:
 /// no tokens, relay URLs, transport metadata or untrusted payload fragments.
 pub fn disconnected_state_json(player_name: &str, tick: u64) -> Vec<u8> {
-    let name: String = player_name
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(64)
-        .collect();
+    // The validator caps player_name at 64 *bytes*; truncate on a UTF-8
+    // character boundary so non-ASCII names still produce a valid document.
+    let mut name = String::new();
+    for c in player_name.chars().filter(|c| !c.is_control()) {
+        if name.len() + c.len_utf8() > 64 {
+            break;
+        }
+        name.push(c);
+    }
     let value = serde_json::json!({
         "schema": 2,
         "obs_version": 2,
@@ -919,7 +952,7 @@ mod tests {
 
     #[test]
     fn rejects_bad_vox16_rle_dim_and_ticks() {
-        let mut v = sample();
+        let v = sample();
 
         // Odd runs.
         let mut bad = v.clone();
@@ -1040,5 +1073,15 @@ mod tests {
         validate_player_state_str(std::str::from_utf8(&bytes).unwrap()).unwrap();
         let v: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(v["player_name"], json!("badname"));
+
+        // Non-ASCII names must be truncated by bytes (not chars) so the
+        // generated document still passes the 64-byte player_name cap.
+        let long = "é".repeat(64);
+        let bytes = disconnected_state_json(&long, 8);
+        validate_player_state_str(std::str::from_utf8(&bytes).unwrap()).unwrap();
+        let v: Value = serde_json::from_slice(&bytes).unwrap();
+        let name = v["player_name"].as_str().unwrap();
+        assert!(name.len() <= 64 && name.len() == 64);
+        assert_eq!(name.chars().count(), 32);
     }
 }

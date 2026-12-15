@@ -6,8 +6,9 @@
 .DESCRIPTION
   Read-only with respect to the Luanti runtime and game tree. The client path
   comes from -Luanti, the FERNCOVE_LUANTI environment variable, or PATH.
-  Everything it writes (log, cache, config) goes to the -LogFile / -Config
-  paths supplied by the caller.
+  The client log goes to -LogFile and its config is -Config. Set path_user and
+  path_cache in the config if the stock client must not write to the default
+  Luanti user directory. Relative paths are resolved before children start.
 
 .EXAMPLE
   .\start-bot-client.ps1 -Port 30144 -Config ..\runs\injector-test\client.conf `
@@ -32,7 +33,13 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-$botRoot = Split-Path -Parent $PSScriptRoot
+function Resolve-FullPath {
+    param([string]$Path)
+    if ([string]::IsNullOrWhiteSpace($Path)) { return $Path }
+    return [System.IO.Path]::GetFullPath($Path)
+}
+
+$botRoot = Resolve-FullPath (Split-Path -Parent $PSScriptRoot)
 $runDir = Join-Path $botRoot "runs"
 if ([string]::IsNullOrWhiteSpace($Luanti) -and -not [string]::IsNullOrWhiteSpace($env:FERNCOVE_LUANTI)) {
     $Luanti = $env:FERNCOVE_LUANTI
@@ -44,23 +51,32 @@ if ([string]::IsNullOrWhiteSpace($Luanti)) {
 if ([string]::IsNullOrWhiteSpace($Luanti)) {
     throw "Luanti client not found: pass -Luanti <path> or set FERNCOVE_LUANTI"
 }
-$luanti = $Luanti
+$luanti = Resolve-FullPath $Luanti
 if (-not (Test-Path -LiteralPath $luanti)) {
     throw "Luanti client not found: $luanti (pass -Luanti or set FERNCOVE_LUANTI)"
 }
 if ([string]::IsNullOrWhiteSpace($Config)) {
     $Config = Join-Path $PSScriptRoot "client.conf"
 }
+$Config = Resolve-FullPath $Config
 if (-not (Test-Path -LiteralPath $Config)) {
     throw "Client config not found: $Config"
 }
 if ([string]::IsNullOrWhiteSpace($LogFile)) {
     $LogFile = Join-Path $runDir "client-$Port.log"
 }
+$LogFile = Resolve-FullPath $LogFile
 if ([string]::IsNullOrWhiteSpace($InjectorPath)) {
     $releaseExe = Join-Path $botRoot "ferncove-player.exe"
     $devExe = Join-Path $botRoot "target\release\ferncove-player.exe"
     $InjectorPath = if (Test-Path -LiteralPath $releaseExe) { $releaseExe } else { $devExe }
+}
+$InjectorPath = Resolve-FullPath $InjectorPath
+if (-not [string]::IsNullOrWhiteSpace($Actions)) {
+    $Actions = Resolve-FullPath $Actions
+}
+if (-not [string]::IsNullOrWhiteSpace($InjectorLog)) {
+    $InjectorLog = Resolve-FullPath $InjectorLog
 }
 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $LogFile) | Out-Null
 New-Item -ItemType Directory -Force -Path $runDir | Out-Null
@@ -89,52 +105,55 @@ function Find-ClientHwnd {
     return $null
 }
 
-$hwnd = Find-ClientHwnd -ProcessId $client.Id -TimeoutSeconds 60
-if (-not $hwnd -and (Test-Path -LiteralPath $InjectorPath)) {
-    # MainWindowHandle can be zero for SDL windows; ask the injector's
-    # EnumWindows discovery instead.
-    $line = & $InjectorPath --discover --pid $client.Id 2>$null
-    if ($line -match "hwnd=(\d+)") {
-        $hwnd = [int64]$Matches[1]
-    }
-}
-if (-not $hwnd) {
-    throw "client pid $($client.Id) did not expose a visible main window within 60 s"
-}
-Write-Host "  hwnd=$hwnd"
-
-# The window exists before the world/Media is ready. Injecting keys while the
-# client is still on the main menu can navigate menus, so wait until the title
-# reports [Multiplayer] before starting the injector or focusing.
-if (-not $NoWaitInGame) {
-    $deadline = (Get-Date).AddSeconds(90)
-    $ready = $false
-    while ((Get-Date) -lt $deadline) {
-        $p = Get-Process -Id $client.Id -ErrorAction SilentlyContinue
-        if (-not $p) { throw "client pid $($client.Id) exited while loading" }
-        $p.Refresh()
-        $title = $p.MainWindowTitle
-        if ($title -and $title -match "\[Multiplayer\]") {
-            $ready = $true
-            Write-Host "  in-game: $title"
-            break
+$injector = $null
+try {
+    $hwnd = Find-ClientHwnd -ProcessId $client.Id -TimeoutSeconds 60
+    if (-not $hwnd -and (Test-Path -LiteralPath $InjectorPath)) {
+        # MainWindowHandle can be zero for SDL windows; ask the injector's
+        # EnumWindows discovery instead.
+        $line = & $InjectorPath --discover --pid $client.Id 2>$null
+        if ($line -match "hwnd=(\d+)") {
+            $hwnd = [int64]$Matches[1]
         }
-        Start-Sleep -Milliseconds 250
     }
-    if (-not $ready) {
-        if ($Focus -or $Actions) {
-            throw "client did not enter multiplayer within 90 s (title: $title)"
-        }
-        Write-Warning "client still reports '$title' after 90 s"
-    } else {
-        # Let the first frame settle before asking for foreground.
-        Start-Sleep -Milliseconds 1000
+    if (-not $hwnd) {
+        throw "client pid $($client.Id) did not expose a visible main window within 60 s"
     }
-}
+    Write-Host "  hwnd=$hwnd"
 
-if ($Focus) {
-    if (-not ("BotClientFocus" -as [type])) {
-        Add-Type -TypeDefinition @"
+    # The window exists before the world/Media is ready. Injecting keys while the
+    # client is still on the main menu can navigate menus, so wait until the title
+    # reports [Multiplayer] before starting the injector or focusing.
+    $title = ""
+    if (-not $NoWaitInGame) {
+        $deadline = (Get-Date).AddSeconds(90)
+        $ready = $false
+        while ((Get-Date) -lt $deadline) {
+            $p = Get-Process -Id $client.Id -ErrorAction SilentlyContinue
+            if (-not $p) { throw "client pid $($client.Id) exited while loading" }
+            $p.Refresh()
+            $title = $p.MainWindowTitle
+            if ($title -and $title -match "\[Multiplayer\]") {
+                $ready = $true
+                Write-Host "  in-game: $title"
+                break
+            }
+            Start-Sleep -Milliseconds 250
+        }
+        if (-not $ready) {
+            if ($Focus -or $Actions) {
+                throw "client did not enter multiplayer within 90 s (title: $title)"
+            }
+            Write-Warning "client still reports '$title' after 90 s"
+        } else {
+            # Let the first frame settle before asking for foreground.
+            Start-Sleep -Milliseconds 1000
+        }
+    }
+
+    if ($Focus) {
+        if (-not ("BotClientFocus" -as [type])) {
+            Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
 public static class BotClientFocus {
@@ -145,66 +164,76 @@ public static class BotClientFocus {
     [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
 }
 "@
-    }
-    $h = [IntPtr]$hwnd
-
-    # WScript.Shell.AppActivate is the first choice, but on Windows 11 it can
-    # return True without actually moving the foreground. A synthetic Alt tap
-    # is the reliable fallback for the foreground lock; it is released before
-    # any game keys are sent.
-    $focused = $false
-    for ($attempt = 0; $attempt -lt 30; $attempt++) {
-        try {
-            $ws = New-Object -ComObject WScript.Shell
-            [void]$ws.AppActivate($client.Id)
-        } catch {}
-        if ([BotClientFocus]::GetForegroundWindow() -eq $h) {
-            $focused = $true
-            break
         }
+        $h = [IntPtr]$hwnd
 
-        [BotClientFocus]::ShowWindow($h, 9) | Out-Null
-        [BotClientFocus]::BringWindowToTop($h) | Out-Null
-        [BotClientFocus]::SetForegroundWindow($h) | Out-Null
-        if ([BotClientFocus]::GetForegroundWindow() -eq $h) {
-            $focused = $true
-            break
+        # WScript.Shell.AppActivate is the first choice, but on Windows 11 it can
+        # return True without actually moving the foreground. A synthetic Alt tap
+        # is the reliable fallback for the foreground lock; it is released before
+        # any game keys are sent.
+        $focused = $false
+        for ($attempt = 0; $attempt -lt 30; $attempt++) {
+            try {
+                $ws = New-Object -ComObject WScript.Shell
+                [void]$ws.AppActivate($client.Id)
+            } catch {}
+            if ([BotClientFocus]::GetForegroundWindow() -eq $h) {
+                $focused = $true
+                break
+            }
+
+            [BotClientFocus]::ShowWindow($h, 9) | Out-Null
+            [BotClientFocus]::BringWindowToTop($h) | Out-Null
+            [BotClientFocus]::SetForegroundWindow($h) | Out-Null
+            if ([BotClientFocus]::GetForegroundWindow() -eq $h) {
+                $focused = $true
+                break
+            }
+
+            [BotClientFocus]::keybd_event(0x12, 0x38, 0, [UIntPtr]::Zero)
+            try {
+                Start-Sleep -Milliseconds 50
+                [BotClientFocus]::SetForegroundWindow($h) | Out-Null
+            } finally {
+                # Always release Alt even if the script is interrupted.
+                [BotClientFocus]::keybd_event(0x12, 0x38, 2, [UIntPtr]::Zero)
+            }
+            Start-Sleep -Milliseconds 250
+            if ([BotClientFocus]::GetForegroundWindow() -eq $h) {
+                $focused = $true
+                break
+            }
         }
-
-        [BotClientFocus]::keybd_event(0x12, 0x38, 0, [UIntPtr]::Zero)
-        Start-Sleep -Milliseconds 50
-        [BotClientFocus]::SetForegroundWindow($h) | Out-Null
-        [BotClientFocus]::keybd_event(0x12, 0x38, 2, [UIntPtr]::Zero)
-        Start-Sleep -Milliseconds 250
-        if ([BotClientFocus]::GetForegroundWindow() -eq $h) {
-            $focused = $true
-            break
+        if (-not $focused) {
+            throw "could not bring client hwnd=$hwnd to the foreground (Windows foreground lock)"
         }
+        Write-Host "  focus: client is foreground"
     }
-    if (-not $focused) {
-        throw "could not bring client hwnd=$hwnd to the foreground (Windows foreground lock)"
-    }
-    Write-Host "  focus: client is foreground"
-}
 
-$injector = $null
-if (-not $NoInjector -and -not [string]::IsNullOrWhiteSpace($Actions)) {
-    if (-not (Test-Path -LiteralPath $InjectorPath)) {
-        throw "Injector not found: $InjectorPath (build it with cargo build --release)"
+    if (-not $NoInjector -and -not [string]::IsNullOrWhiteSpace($Actions)) {
+        if (-not (Test-Path -LiteralPath $InjectorPath)) {
+            throw "Injector not found: $InjectorPath (build it with cargo build --release)"
+        }
+        if ([string]::IsNullOrWhiteSpace($InjectorLog)) {
+            $InjectorLog = Join-Path $runDir "injector-$Port.log"
+        }
+        $injArgs = @(
+            "--actions", $Actions,
+            "--hwnd", "$hwnd",
+            "--log", $InjectorLog,
+            "--buttons", $ButtonMode
+        )
+        if ($Focus) { $injArgs += "--focus" }
+        $injector = Start-Process -FilePath $InjectorPath -ArgumentList $injArgs `
+            -WorkingDirectory (Split-Path -Parent $Actions) -PassThru -WindowStyle Hidden
+        Write-Host "  injector pid=$($injector.Id) log=$InjectorLog"
     }
-    if ([string]::IsNullOrWhiteSpace($InjectorLog)) {
-        $InjectorLog = Join-Path $runDir "injector-$Port.log"
+} catch {
+    if ($injector) {
+        Stop-Process -Id $injector.Id -Force -ErrorAction SilentlyContinue
     }
-    $injArgs = @(
-        "--actions", $Actions,
-        "--hwnd", "$hwnd",
-        "--log", $InjectorLog,
-        "--buttons", $ButtonMode
-    )
-    if ($Focus) { $injArgs += "--focus" }
-    $injector = Start-Process -FilePath $InjectorPath -ArgumentList $injArgs `
-        -WorkingDirectory (Split-Path -Parent $Actions) -PassThru -WindowStyle Hidden
-    Write-Host "  injector pid=$($injector.Id) log=$InjectorLog"
+    Stop-Process -Id $client.Id -Force -ErrorAction SilentlyContinue
+    throw
 }
 
 [pscustomobject]@{

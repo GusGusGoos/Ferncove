@@ -1,5 +1,5 @@
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
@@ -79,22 +79,93 @@ pub fn tail(path: &Path, max_bytes: usize) -> String {
         Ok(mut f) => {
             let len = f.metadata().map(|m| m.len()).unwrap_or(0);
             let start = len.saturating_sub(max_bytes as u64);
-            if start > 0 {
-                use std::io::Seek;
-                let _ = f.seek(std::io::SeekFrom::Start(start));
+            if start > 0 && f.seek(SeekFrom::Start(start)).is_err() {
+                return String::new();
             }
-            let mut s = String::new();
-            let _ = f.read_to_string(&mut s);
-            s
+            let mut bytes = Vec::new();
+            if f.read_to_end(&mut bytes).is_err() {
+                return String::new();
+            }
+            String::from_utf8_lossy(&bytes).into_owned()
         }
         Err(_) => String::new(),
     }
 }
 
+/// Incrementally scans an append-only log for a byte needle without re-reading
+/// the whole file on every poll. Carry-over bytes handle a needle split across
+/// reads or appends.
+#[derive(Clone, Debug)]
+pub struct LogMatcher {
+    needle: Vec<u8>,
+    offset: u64,
+    tail: Vec<u8>,
+    found: bool,
+}
+
+impl LogMatcher {
+    pub fn new(needle: &str) -> Self {
+        Self {
+            needle: needle.as_bytes().to_vec(),
+            offset: 0,
+            tail: Vec::new(),
+            found: false,
+        }
+    }
+
+    pub fn check(&mut self, path: &Path) -> bool {
+        if self.found {
+            return true;
+        }
+        if self.needle.is_empty() {
+            self.found = true;
+            return true;
+        }
+        let mut f = match fs::File::open(path) {
+            Ok(f) => f,
+            Err(_) => return false,
+        };
+        let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+        if len < self.offset {
+            self.offset = 0;
+            self.tail.clear();
+        }
+        if len == self.offset {
+            return false;
+        }
+        if f.seek(SeekFrom::Start(self.offset)).is_err() {
+            return false;
+        }
+        let mut buf = [0u8; 64 * 1024];
+        loop {
+            let n = match f.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(_) => break,
+            };
+            self.offset += n as u64;
+            self.tail.extend_from_slice(&buf[..n]);
+            if self
+                .tail
+                .windows(self.needle.len())
+                .any(|window| window == self.needle.as_slice())
+            {
+                self.found = true;
+                self.tail.clear();
+                return true;
+            }
+            let keep = self.needle.len() - 1;
+            if self.tail.len() > keep {
+                let cut = self.tail.len() - keep;
+                self.tail.drain(..cut);
+            }
+        }
+        false
+    }
+}
+
 pub fn log_contains(path: &Path, needle: &str) -> bool {
-    fs::read_to_string(path)
-        .map(|s| s.contains(needle))
-        .unwrap_or(false)
+    LogMatcher::new(needle).check(path)
 }
 
 pub fn wait_for_log(
@@ -104,8 +175,9 @@ pub fn wait_for_log(
     mut alive: impl FnMut() -> bool,
 ) -> Result<()> {
     let deadline = Instant::now() + timeout;
+    let mut matcher = LogMatcher::new(needle);
     while Instant::now() < deadline {
-        if log_contains(path, needle) {
+        if matcher.check(path) {
             return Ok(());
         }
         if !alive() {
@@ -321,4 +393,50 @@ pub fn start_hotkey() -> Option<(HotkeyHandle, mpsc::Receiver<()>)> {
 #[cfg(not(windows))]
 pub fn start_hotkey() -> Option<(HotkeyHandle, mpsc::Receiver<()>)> {
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_log(tag: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "ferncove-process-{tag}-{}.log",
+            crate::model::new_uuid()
+        ))
+    }
+
+    #[test]
+    fn tail_tolerates_non_utf8_bytes() {
+        let path = temp_log("tail");
+        fs::write(&path, [b'o', b'k', 0xFF, b'\n', b'e', b'n', b'd']).unwrap();
+        let out = tail(&path, 1024);
+        assert!(out.contains("ok"));
+        assert!(out.contains("end"));
+        assert_eq!(tail(&path, 3), "end");
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn log_matcher_finds_needle_across_appends_and_chunks() {
+        use std::io::Write;
+        let path = temp_log("matcher");
+        assert!(!log_contains(&path, "listening on"));
+        let mut matcher = LogMatcher::new("listening on");
+        assert!(!matcher.check(&path));
+        fs::write(&path, b"booting...\nlisten").unwrap();
+        assert!(!matcher.check(&path));
+        let mut f = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        f.write_all(b"ing on 127.0.0.1\nCompleted regeneration\n").unwrap();
+        assert!(matcher.check(&path));
+        assert!(matcher.check(&path));
+        let mut regen = LogMatcher::new("Completed regeneration");
+        assert!(regen.check(&path));
+        // Truncating the log resets the scan offset.
+        fs::write(&path, b"new log line\n").unwrap();
+        let mut again = LogMatcher::new("listening on");
+        assert!(!again.check(&path));
+        assert!(!log_contains(&path, "listening on"));
+        let _ = fs::remove_file(&path);
+    }
 }

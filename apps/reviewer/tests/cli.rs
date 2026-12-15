@@ -80,6 +80,30 @@ fn scan_json(bundle: &Path, state: &Path) -> Value {
 }
 
 #[test]
+fn recorder_export_golden_fixture_scans_clean() {
+    // Synthetic golden fixture for the shared Recorder export contract: the
+    // dataset validator validates the same take/ directory.
+    let bundle = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("recorder-export");
+    let tmp = TempDir::new().unwrap();
+    let state = tmp.path().join("state");
+    let v = scan_json(&bundle, &state);
+    assert_eq!(v["verification"]["valid"], true, "report: {v:#}");
+    assert_eq!(v["validation"]["passed"], true, "report: {v:#}");
+    assert_eq!(v["eligibility"]["accept_eligible"], true, "report: {v:#}");
+    assert_eq!(v["leaks"]["clean"], true, "report: {v:#}");
+    assert_eq!(v["validation"]["quality_signals"]["death_events"], 0);
+    assert!(v["validation"]["passed"].as_bool().unwrap());
+    let checks = v["checks"].as_array().unwrap();
+    assert!(
+        checks.iter().all(|c| c["status"] != "fail"),
+        "unexpected failing checks: {checks:#?}"
+    );
+}
+
+#[test]
 fn scan_good_zip_json_is_eligible_and_ledger_is_written() {
     let tmp = TempDir::new().unwrap();
     let zip = good_zip(tmp.path(), "good.zip");
@@ -676,7 +700,112 @@ fn library_scan_and_decide_roundtrip() {
     assert!(text.contains("LEAK SCAN"));
     assert!(text.contains("DUPLICATE / LEAKAGE CHECK"));
     assert!(text.contains("Validator scope:"));
+    assert!(text.contains("GAMEPLAY QUALITY SIGNALS"));
+    assert!(text.contains("NEXT STEPS"));
 
     // All checklist statuses are recognized labels in the text renderer.
     let _ = CheckStatus::Info;
+}
+
+#[test]
+fn quality_alerts_are_advisory_and_empty_note_clears() {
+    let tmp = TempDir::new().unwrap();
+    let state = tmp.path().join("state");
+    let mut files = fixture::build_files(&FixtureSpec::default()).unwrap();
+    for tick in [2u64, 4, 6] {
+        fixture::edit_row_at(&mut files, tick, |row| {
+            row["br_flags"]["dead"] = serde_json::json!(true);
+        })
+        .unwrap();
+    }
+    fixture::refresh_byte_summaries(&mut files).unwrap();
+    let zip = tmp.path().join("quality.zip");
+    fixture::write_zip(&files, &zip, true, true).unwrap();
+
+    let v = scan_json(&zip, &state);
+    assert_eq!(v["validation"]["passed"], true, "{v:#}");
+    assert_eq!(v["eligibility"]["accept_eligible"], true, "{v:#}");
+    assert_eq!(v["validation"]["quality_signals"]["death_events"], 3);
+    assert_eq!(v["validation"]["quality_signals"]["dead_rows"], 3);
+    let alerts = v["validation"]["quality_signals"]["alerts"]
+        .as_array()
+        .unwrap();
+    assert!(
+        alerts
+            .iter()
+            .any(|a| a["code"] == "frequent_deaths" && !a["message"].as_str().unwrap().is_empty()),
+        "{alerts:#?}"
+    );
+    let quality_check = v["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "data_quality")
+        .unwrap();
+    assert_eq!(quality_check["status"], "warn");
+    let st = ReviewState::load(&state).unwrap();
+    assert_eq!(
+        st.entries.values().next().unwrap().stats.as_ref().unwrap().quality_alerts,
+        1
+    );
+
+    // Human-readable output explains the advisory alert and stays eligible.
+    let out = run_ok(&[
+        "scan",
+        zip.to_str().unwrap(),
+        "--state-dir",
+        state.to_str().unwrap(),
+    ]);
+    let text = stdout(&out);
+    assert!(text.contains("READY TO ACCEPT"));
+    assert!(text.contains("GAMEPLAY QUALITY SIGNALS"));
+    assert!(text.contains("ALERT [frequent_deaths]"));
+    assert!(text.contains("NEXT STEPS"));
+
+    // The advisory alert never blocks acceptance; the decision still records.
+    run_ok(&[
+        "decision",
+        zip.to_str().unwrap(),
+        "accept",
+        "--note",
+        "checked deaths",
+        "--state-dir",
+        state.to_str().unwrap(),
+    ]);
+    let st = ReviewState::load(&state).unwrap();
+    assert_eq!(
+        st.entries.values().next().unwrap().decision,
+        Decision::Accepted
+    );
+    assert_eq!(st.entries.values().next().unwrap().note, "checked deaths");
+
+    // An explicit empty --note clears the stored note (event keeps "").
+    run_ok(&[
+        "decision",
+        zip.to_str().unwrap(),
+        "pending",
+        "--note",
+        "",
+        "--state-dir",
+        state.to_str().unwrap(),
+    ]);
+    let st = ReviewState::load(&state).unwrap();
+    assert_eq!(st.entries.values().next().unwrap().note, "");
+    let last = fs::read_to_string(ledger::decisions_file(&state)).unwrap();
+    let last_line = last.lines().last().unwrap();
+    let event: Value = serde_json::from_str(last_line).unwrap();
+    assert_eq!(event["decision"], "pending");
+    assert_eq!(event["note"], "");
+
+    // Strict CLI errors: --help cannot mask a bad subcommand, and a missing
+    // option value cannot swallow the next flag.
+    for args in [
+        vec!["scan", zip.to_str().unwrap(), "--help"],
+        vec!["scan", zip.to_str().unwrap(), "--state-dir", "--json"],
+        vec!["decision", zip.to_str().unwrap(), "accept", "--group", "--json"],
+    ] {
+        let out = run(&args);
+        assert_eq!(out.status.code(), Some(2), "args {args:?}");
+        assert!(!stderr(&out).is_empty());
+    }
 }

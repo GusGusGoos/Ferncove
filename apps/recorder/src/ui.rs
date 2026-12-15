@@ -1401,8 +1401,8 @@ fn draw_home(app: &mut App, ui: &mut egui::Ui) {
     draw_banners(app, ui);
     let name = app.core.profile.display_name.clone();
     let world = app.core.world.clone();
-    let sessions: Vec<SessionRecord> = app.core.sessions.clone();
-    let returning = world.is_some() || !sessions.is_empty();
+    let recent: Vec<SessionRecord> = app.core.sessions.iter().take(3).cloned().collect();
+    let returning = world.is_some() || app.core.sessions.len() > 0;
     text(
         ui,
         &format!("Welcome{}, {name}", if returning { " back" } else { "" }),
@@ -1537,7 +1537,7 @@ fn draw_home(app: &mut App, ui: &mut egui::Ui) {
         });
     });
     ui.add_space(4.0);
-    if sessions.is_empty() {
+    if recent.is_empty() {
         egui::Frame::new()
             .fill(SURFACE)
             .stroke(Stroke::new(1.0_f32, LINE_STRONG))
@@ -1570,9 +1570,8 @@ fn draw_home(app: &mut App, ui: &mut egui::Ui) {
             .show(ui, |ui| {
                 ui.set_width(list_w - 2.0);
                 ui.spacing_mut().item_spacing.y = 0.0;
-                let shown: Vec<SessionRecord> = sessions.iter().take(3).cloned().collect();
-                let n = shown.len();
-                for (i, s) in shown.iter().enumerate() {
+                let n = recent.len();
+                for (i, s) in recent.iter().enumerate() {
                     let wname = world_name(app, &s.world_id);
                     home_row(app, ui, s, &wname, list_w - 2.0, i + 1 == n);
                 }
@@ -2290,7 +2289,7 @@ fn draw_export_setup(app: &mut App, ui: &mut egui::Ui, session: &SessionRecord, 
             let includes = [
                 "The recording — controls, movement, world state, and coarse semantic block views (not screenshots)",
                 "Session details — duration, quality flag, counts, and checksums",
-                "A random contributor ID and a random session ID",
+                "A random contributor ID and a random take ID",
                 "The Ferncove Data Grant and third-party notices",
             ];
             for item in includes {
@@ -2595,8 +2594,14 @@ fn draw_library(app: &mut App, ui: &mut egui::Ui) {
         INK3,
     );
     ui.add_space(8.0);
-    let sessions: Vec<SessionRecord> = app.core.sessions.clone();
-    let count = |f: u8| sessions.iter().filter(|s| filter_match(s, f)).count();
+    let n = app.core.sessions.len();
+    let counts = [0u8, 1, 2, 3, 4].map(|f| {
+        app.core
+            .sessions
+            .iter()
+            .filter(|s| filter_match(s, f))
+            .count()
+    });
     ui.horizontal(|ui| {
         let filters: [(&str, u8); 5] = [
             ("All", 0),
@@ -2606,7 +2611,7 @@ fn draw_library(app: &mut App, ui: &mut egui::Ui) {
             ("Couldn't use", 4),
         ];
         for (label, idx) in filters {
-            if filter_tab(ui, label, count(idx), app.lib_filter == idx).clicked() {
+            if filter_tab(ui, label, counts[idx as usize], app.lib_filter == idx).clicked() {
                 app.lib_filter = idx;
             }
         }
@@ -2617,13 +2622,16 @@ fn draw_library(app: &mut App, ui: &mut egui::Ui) {
         });
     });
     ui.add_space(6.0);
-    let shown: Vec<SessionRecord> = sessions
+    let shown_idx: Vec<usize> = app
+        .core
+        .sessions
         .iter()
-        .filter(|s| filter_match(s, app.lib_filter))
-        .cloned()
+        .enumerate()
+        .filter(|(_, s)| filter_match(s, app.lib_filter))
+        .map(|(i, _)| i)
         .collect();
     let list_w = ui.available_width();
-    if shown.is_empty() {
+    if shown_idx.is_empty() {
         egui::Frame::new()
             .fill(SURFACE)
             .stroke(Stroke::new(1.0_f32, LINE_STRONG))
@@ -2636,7 +2644,7 @@ fn draw_library(app: &mut App, ui: &mut egui::Ui) {
                     ui.add_space(4.0);
                     text(
                         ui,
-                        if sessions.is_empty() { "No sessions yet" } else { "No sessions here" },
+                        if n == 0 { "No sessions yet" } else { "No sessions here" },
                         13.5,
                         Weight::Semi,
                         INK,
@@ -2644,7 +2652,7 @@ fn draw_library(app: &mut App, ui: &mut egui::Ui) {
                     ui.add_space(1.0);
                     wrap_text(
                         ui,
-                        if sessions.is_empty() {
+                        if n == 0 {
                             "When you finish playing, your session shows up here."
                         } else {
                             "Try another filter, or play a session to add one."
@@ -2663,31 +2671,35 @@ fn draw_library(app: &mut App, ui: &mut egui::Ui) {
             .inner_margin(Margin::same(0))
             .shadow(sh_rest())
             .show(ui, |ui| {
-                let list_h = (shown.len() as f32 * 56.0).min(360.0);
+                const ROW_H: f32 = 56.0;
+                let list_h = (shown_idx.len() as f32 * ROW_H).min(360.0);
                 ui.set_width(list_w - 2.0);
                 ui.set_min_height(list_h);
                 ui.spacing_mut().item_spacing.y = 0.0;
-                // Keep the list scrollable if there are many sessions.
+                // Keep the list scrollable and only clone/lay out visible rows.
                 egui::ScrollArea::vertical()
                     .max_height(list_h)
                     .auto_shrink([false, false])
-                    .show(ui, |ui| {
+                    .show_rows(ui, ROW_H, shown_idx.len(), |ui, range| {
                         ui.set_width(list_w - 2.0);
                         ui.spacing_mut().item_spacing.y = 0.0;
-                        let n = shown.len();
-                        for (i, s) in shown.iter().enumerate() {
+                        let total = shown_idx.len();
+                        for i in range {
+                            let idx = shown_idx[i];
+                            let s = app.core.sessions[idx].clone();
                             let wname = world_name(app, &s.world_id);
-                            library_row(app, ui, s, &wname, list_w - 2.0, i + 1 == n);
+                            library_row(app, ui, &s, &wname, list_w - 2.0, i + 1 == total);
                         }
                     });
             });
     }
-    let total_bytes: u64 = sessions
+    let total_bytes: u64 = app
+        .core
+        .sessions
         .iter()
         .filter_map(|s| s.validation.as_ref().map(|v| v.bytes))
         .sum();
     ui.add_space(8.0);
-    let n = sessions.len();
     text(
         ui,
         &format!(

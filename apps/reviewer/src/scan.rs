@@ -14,7 +14,7 @@ use crate::brand;
 use crate::bundle::{
     self, is_shard_path, CheckItem, CheckStatus, Limits, SiblingCheck, SourceKind, VerificationReport,
 };
-use crate::leaks::{self, LeakReport};
+use crate::leaks::LeakReport;
 use crate::ledger::{self, DedupReport, EntryStats, Identity, ReviewState, ScanUpsert};
 use crate::util::now_utc;
 use crate::validate::{
@@ -205,6 +205,40 @@ fn scan_checklist(
                 .join("; ")
         },
     ));
+    let q = &validation.quality_signals;
+    checks.push(CheckItem::new(
+        "data_quality",
+        "Gameplay quality signals (advisory only, never blocks acceptance)",
+        if q.alerts.is_empty() {
+            CheckStatus::Pass
+        } else {
+            CheckStatus::Warn
+        },
+        if q.alerts.is_empty() {
+            format!(
+                "no heuristic alerts; {} death transition(s), {} dead row(s), {} idle row(s) (longest run {}), {} action change(s) (longest same-action run {}), {} yaw reversal(s), {} position jump(s), {} dimension change(s)",
+                q.death_events,
+                q.dead_rows,
+                q.idle_rows,
+                q.longest_idle_run,
+                q.action_change_rows,
+                q.longest_same_action_run,
+                q.yaw_reversals,
+                q.position_jumps,
+                q.dimension_changes
+            )
+        } else {
+            format!(
+                "{} advisory alert(s): {} — inspect for data quality, not a privacy or integrity failure",
+                q.alerts.len(),
+                q.alerts
+                    .iter()
+                    .map(|a| a.code.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        },
+    ));
     checks
 }
 
@@ -250,12 +284,11 @@ pub fn scan_bundle_with_limits(
 
     let verified = bundle::verify_input(source, &dest_root, limits)?;
     let manifest_value = validate::read_manifest_value(&verified.work_dir);
-    let val_out = validate::validate_take(
+    let (val_out, leak_report) = validate::validate_take_with_leaks(
         &verified.work_dir,
         manifest_value.as_ref(),
         MAX_PREVIEW_FRAMES,
     );
-    let leak_report = leaks::scan_leaks(&verified.work_dir);
 
     let v = &verified.report;
     let key = ledger::entry_key(v.zip_sha256.as_deref(), &v.content_sha256);
@@ -313,6 +346,7 @@ pub fn scan_bundle_with_limits(
             validation_warnings: val_out.report.warnings.len(),
             duplicate_blockers: dedup.duplicates.len(),
             source_kind: verified.source_kind.as_str().to_string(),
+            quality_alerts: val_out.report.quality_signals.alerts.len(),
         };
         let is_new = ledger::upsert_scan(
             &mut state,

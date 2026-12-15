@@ -41,8 +41,7 @@ apps/relay/
 ├── server-pack.example/{server.conf.example,README.txt}
 ├── scripts/stage-server-pack.ps1
 ├── scripts/start-remote-client.ps1
-├── README.md
-└── REPORT.md
+└── README.md
 ```
 
 ## Build and test
@@ -55,8 +54,7 @@ cargo test --release -- --test-threads=1
 ```
 
 The binary is `target\release\ferncove-relay.exe`.  The tests use loopback HTTP
-only (no GPU, no live Luanti).  See `REPORT.md` for the exact test results and
-what was not tested live.
+only (no GPU, no live Luanti).
 
 ## Relay server (owner)
 
@@ -158,7 +156,10 @@ and expires after 15 minutes (`DEFAULT_JOIN_TTL_SECS = 900`).
   never attempts history replay), and starts at `--wait-ms` capped by the
   remaining stale time so it can write the disconnected state on time even
   while long-polling.  `--wait-ms` must be `<= 20000` (server maximum long-poll
-  is 20 s; default 15000).  `--stale-ms` defaults to 10000.
+  is 20 s; default 15000); continuous mode also requires `--wait-ms > 0`
+  (`--wait-ms 0` is allowed only with `--once`).  `--stale-ms` must be `> 0`
+  (default 10000).  The observer client does not follow HTTP redirects, so a
+  bearer token is never forwarded to a redirected origin.
 - `observe` logs only short status/gap/error lines to stderr; no token, body
   or full observation is logged.
 
@@ -348,8 +349,11 @@ It wraps one valid schema-2 state document in an envelope and POSTs it.
 - Restarting the relay loses retained observation batches (by design they are
   never persisted); stream auth, sessions, high-water, tombstones and ring
   counters persist.  Observers re-sync via gaps/heartbeats.
-- State files are protected by filesystem permissions/atomic rename, not
-  encrypted at rest; the host OS/account is in the trust boundary.
+- State files are protected by filesystem permissions/atomic rename and a
+  short-lived `state.json`-directory `.state.lock` file that serializes
+  read-modify-write mutations across the relay and `stream create`/`revoke`
+  CLI processes (stale locks from a crashed process are reclaimed after ~10 s).
+  They are not encrypted at rest; the host OS/account is in the trust boundary.
 - The relay accepts only `Content-Length` bodies (no chunked upload); the
   observer client and mod both send `Content-Length`.
 - The mod token file must be readable by the sandboxed mod; if it is outside
@@ -358,5 +362,5 @@ It wraps one valid schema-2 state document in an envelope and POSTs it.
 - `observe` treats any invalid envelope/snapshot as a protocol failure and
   writes the minimal disconnected state; it does not attempt to repair or
   partially apply an invalid batch.
-- No live Luanti server/stock client/GPU run was performed for this MVP; see
-  `REPORT.md` for the exact test coverage and remaining validation gaps.
+- No live Luanti server/stock client/GPU run was performed for this MVP; the
+  automated suite covers the protocol and loopback end-to-end flows only.
