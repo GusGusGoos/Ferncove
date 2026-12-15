@@ -1,0 +1,3 @@
+# Preserve exact bytes on checkout: the synthetic golden fixture's manifest hashes
+# are computed over LF bytes, and Windows git otherwise converts text files to CRLF.
+* -text
