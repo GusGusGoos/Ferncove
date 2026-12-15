@@ -1,0 +1,45 @@
+Ferncove Recorder - Privacy Notice
+Version 1.0 - 2026-12-14
+
+Ferncove Recorder is a local-first recorder for a project that teaches a small
+AI by watching ordinary human play in the free game Mineclonia (Luanti).
+
+Recorded on this PC
+- Gameplay rows at 20 times per second: position, velocity, look direction,
+  movement keys and buttons, health, hunger, breath, experience, hotbar,
+  inventory and item wear.
+- A 48x27 semantic depth view and a 16x16x16 block sample at 5 times per
+  second. These are low-resolution descriptions of nearby blocks and creatures
+  and their distance. They are not screenshots, video or audio, but they do
+  reveal the layout of the world around you, including things you build.
+- Take details: duration, quality flag, counts, app/game/mod versions, a random
+  contributor ID, a random take ID and a coarsened date.
+
+Never recorded by this app
+- Your screen, desktop, microphone, webcam or keyboard outside the game.
+- Chat messages, your display name, your real name, email or account.
+- Raw game or server logs, the world save, passwords, IP addresses or your
+  computer username.
+- Other files or other games on your computer.
+
+Where the data is
+- Takes are stored under %LOCALAPPDATA%\Ferncove\Recorder on this PC.
+- Nothing is uploaded by this app. There is no account and no telemetry.
+- An exported bundle is a zip file you choose to create. You decide whether to
+  give that file to the Ferncove project.
+
+Your choices
+- You can play and stop at any time. There are no tasks, timers or minimum
+  durations.
+- You can keep every take on this PC and never export one.
+- You can delete a local take from the app. Deleting it removes the local copy;
+  it cannot remove a bundle you already shared.
+- You can change your display name at any time. Your in-game player alias is
+  generated separately and is not included in an exported bundle.
+
+The exported bundle contains a plain-language data grant. The app asks you to
+agree to that grant before it creates the zip. Nothing else is shared.
+
+This notice is a plain-language summary, not legal advice. The project owner
+should have the full notice and data grant reviewed before public distribution
+or any online upload feature is added.

@@ -1,0 +1,29 @@
+[package]
+name = "ferncove-review"
+version = "0.1.0"
+edition = "2021"
+description = "Local desktop reviewer + CLI for Ferncove Recorder bundles"
+
+[lib]
+name = "ferncove_review"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ferncove-review"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+chrono = "0.4"
+eframe = { version = "0.31.1", default-features = false, features = ["default_fonts", "glow"] }
+rfd = "0.15"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3"
+uuid = { version = "1", features = ["v4"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[profile.release]
+opt-level = 2
+codegen-units = 8

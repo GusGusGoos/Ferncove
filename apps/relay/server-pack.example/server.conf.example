@@ -1,0 +1,48 @@
+# Example Luanti dedicated-server config for the Ferncove remote observer.
+#
+# Copy the staged mods (apps/relay/dist/server-pack/mods/*) into the
+# server's world/worldmods/ (or games/.../mods/) directory and copy this file
+# next to the server config, then replace the REPLACE_ME values.
+#
+# The observer is an ordinary sandboxed mod: it only needs an HTTP allowlist
+# entry, NOT secure.trusted_mods.  miniagi_bridge / miniagi_agent keep the
+# trusted_mods requirement they already had.
+
+bind_address = 0.0.0.0
+port = 30000
+dedicated_server_step = 0.05
+max_users = 8
+enable_damage = true
+creative_mode = false
+enable_client_modding = false
+
+# Allow the observer mod to call core.request_http_api().  Do NOT add it to
+# secure.trusted_mods just for HTTP.
+secure.http_mods = ferncove_observer
+
+# Existing bridge/agent requirement (read-only bridge files in the world path).
+secure.trusted_mods = miniagi_bridge, miniagi_agent
+
+# Player-mode schema-2 observation source (single observed player per bridge).
+miniagi_bridge.player_mode = true
+miniagi_bridge.player_name = ai_observer
+
+# Observation-only relay publisher.  Set enabled = true only after pairing
+# (stream created, token file written); leave false to disable publishing.
+ferncove_observer.enabled = true
+ferncove_observer.relay_url = https://relay.example.com:8787
+ferncove_observer.stream_id = st_REPLACE_ME
+ferncove_observer.players = ai_observer
+# Relative paths resolve against the world directory.  Because the observer is
+# not a trusted mod, the token file must be inside the world directory (and not
+# under worldmods/ or the game directory) or readable by the mod sandbox.
+ferncove_observer.publish_token_file = ferncove_observer_publish.token
+ferncove_observer.batch_interval = 0.15
+
+# Optional gameplay/server settings similar to the existing Mineclonia tests.
+time_speed = 0
+max_forceloaded_blocks = 256
+active_block_range = 4
+server_map_save_interval = 30
+server_unload_unused_data_timeout = 600
+mg_name = v7

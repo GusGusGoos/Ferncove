@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.app }}
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - app: recorder
+            command: cargo test --release
+          - app: reviewer
+            command: cargo test --release
+          - app: relay
+            command: cargo test --release -- --test-threads=1
+          - app: player
+            command: cargo build --release
+    defaults:
+      run:
+        working-directory: apps/${{ matrix.app }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/${{ matrix.app }} -> target
+      - name: Run
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Write-Host "> ${{ matrix.command }}"
+          ${{ matrix.command }}
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

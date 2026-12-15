@@ -1,0 +1,15 @@
+[package]
+name = "ferncove-player"
+version = "0.1.0"
+edition = "2021"
+description = "Ferncove Player: standalone Win32 action injector for a stock Luanti client"
+publish = false
+
+[[bin]]
+name = "ferncove-player"
+path = "src/main.rs"
+
+[dependencies]
+
+[profile.release]
+opt-level = 2

@@ -1,0 +1,36 @@
+# Rust build output
+target/
+**/target/
+**/*.pdb
+**/*.d
+**/*.rlib
+**/*.rmeta
+
+# Local release artifacts (built locally; attach to a GitHub Release)
+release/
+dist/
+**/dist/
+
+# Local data, runs, recordings and logs
+/runs/
+/apps/*/runs/
+/runs/*/
+reference/
+refweights/
+datasets/
+data/
+worlds/
+**/worlds/
+**/relay-state/
+**/review-state/
+*.log
+*.jsonl.tmp
+*.zip.part
+*.tmp
+
+# Editor / OS noise
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+__pycache__/

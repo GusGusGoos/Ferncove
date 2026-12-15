@@ -1,0 +1,37 @@
+Ferncove Data Grant
+Version 1.0 - 2026-12-14
+
+Thank you for contributing human gameplay to the Ferncove project.
+
+By exporting a session bundle and giving it to the Ferncove project, you give
+the Ferncove maintainers and approved researchers permission to keep, study,
+copy and process the included gameplay data to research, train, test and
+improve Ferncove agents and world models. You keep ownership of your data. The
+project will not sell your data or publish your raw session bundle.
+
+What is included in a bundle:
+- how you play at 20 times per second: movement, camera, controls, health,
+  hunger, breath, experience, hotbar, inventory, item wear and aim target;
+- a 48x27 semantic depth view and a 16x16x16 block sample, 5 times per second.
+  These are not screenshots: they contain block/entity categories and
+  distances, not textures or colours. They do describe the layout around your
+  character, including buildings;
+- take details: duration, quality flag, counts, app/game/mod versions, a random
+  contributor ID, a random take ID, a coarsened date and checksums.
+
+What is not included:
+- chat, your display name or player alias, raw logs, the world save, your
+  account, email, IP address, computer username, screen, microphone or camera.
+
+The Ferncove project will keep an exported bundle for as long as the project
+is active. To ask questions or request deletion of an exported bundle, contact
+the project maintainer and quote the bundle ID from manifest.json. Models
+trained before a deletion cannot be un-trained, so deletion removes the data
+from storage and future training, not from models that already learned from it.
+
+This grant covers the data in the exported bundle only. It does not give the
+project access to your computer, your other files or future recordings. You
+choose each export separately, and nothing is uploaded by this application.
+
+This is a plain-language data grant, not legal advice. The project owner should
+have it reviewed before accepting public contributions.

@@ -1,0 +1,42 @@
+Ferncove Recorder - third-party notices
+Version 1.0 - 2026-12-14
+
+This package bundles the following third-party software and game data.
+
+Luanti 5.18.1
+  Engine and media. Source: https://github.com/luanti-org/luanti
+  Source code: GNU Lesser General Public License 2.1 or later.
+  Media: see licenses/luanti-LICENSE.txt (CC BY-SA and other licenses).
+  The bundled Luanti is an unmodified portable build. Its complete
+  corresponding source is available at the URL above.
+
+Mineclonia 0.124.1
+  Game content. Source: https://github.com/mineclonia/mineclonia
+  Code: GNU General Public License 3.0 (licenses/mineclonia-LICENSE.txt).
+  Media and attribution: see licenses/mineclonia-LEGAL.md and
+  licenses/mineclonia-CREDITS.md.
+  The bundled game is unmodified.
+
+Ferncove Lua mods
+  miniagi_agent, miniagi_bridge, miniagi_recorder, miniagi_collector.
+  These legacy mod IDs belong to the Ferncove project (originally MiniAGI) and
+  are licensed under the MIT License. The legacy IDs are kept so existing
+  worlds, settings and recordings stay compatible.
+
+Ferncove Recorder application
+  Rust source and assets in this package are part of the Ferncove project and
+  are licensed under the MIT License. Ferncove is derived from the MiniAGI
+  project.
+
+Arimo and Cousine fonts
+  Apache License 2.0. Digitized data copyright (c) 2010-2012 Google
+  Corporation. The license text is in licenses/luanti-LICENSE.txt.
+
+Rust dependencies
+  The recorder binary links open-source Rust crates. Their license texts
+  are available from https://crates.io and the corresponding crate
+  repositories. A release build should ship a generated third-party
+  license bundle (for example with cargo-about) before public distribution.
+
+No warranty is provided. This notice is a packaging aid, not legal advice;
+review all licenses and source-offer obligations before distributing the ZIP.

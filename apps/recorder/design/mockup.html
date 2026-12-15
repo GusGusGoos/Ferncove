@@ -1,0 +1,1965 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ferncove Recorder — Visual direction &amp; screen mockups</title>
+<style>
+/* ============================================================
+   Ferncove Recorder — design mockup
+   Single file. No JavaScript. No external assets. No CDN.
+   ============================================================ */
+
+:root{
+  /* ---- app tokens ---- */
+  --font:"Segoe UI Variable Text","Segoe UI Variable","Segoe UI",system-ui,-apple-system,"Helvetica Neue",Arial,sans-serif;
+  --font-display:"Segoe UI Variable Display","Segoe UI Variable","Segoe UI",system-ui,-apple-system,"Helvetica Neue",Arial,sans-serif;
+  --mono:ui-monospace,"Cascadia Mono","Cascadia Code",Consolas,"Liberation Mono",monospace;
+
+  --paper:#FAF8F3;
+  --surface:#FFFFFF;
+  --sand:#F1EDE4;
+  --sand-2:#ECE8DE;
+
+  --ink:#1C2621;
+  --ink-2:#3F4D46;
+  --ink-3:#5F6D66;
+
+  --line:#E4DFD3;
+  --line-strong:#CCC5B5;
+
+  --accent:#235C43;
+  --accent-hover:#1C4C37;
+  --accent-press:#163E2D;
+  --accent-soft:#E6F0EA;
+  --accent-ink:#17402F;
+  --accent-line:#C9DDD0;
+
+  --ok:#1B6E45;   --ok-bg:#E7F3EC;   --ok-line:#BFDCCB;
+  --warn:#8A5210; --warn-bg:#FBF1E1; --warn-line:#EAD4B0;
+  --err:#A23A32;  --err-bg:#FBEAE7;  --err-line:#EFC9C4;
+  --info:#39597A; --info-bg:#EAF1F6; --info-line:#C9DAE8;
+  --rec:#AE442E;  --rec-dot:#C2543A; --rec-bg:#FBEDE9; --rec-line:#EFC7BC;
+  --sun:#F5DFAE;
+
+  --r-sm:8px; --r-md:10px; --r-lg:14px; --r-xl:16px; --r-pill:999px;
+
+  --sh-rest:0 1px 2px rgba(28,38,33,.05);
+  --sh-lift:0 6px 16px -6px rgba(28,38,33,.12),0 1px 2px rgba(28,38,33,.05);
+  --sh-float:0 24px 48px -14px rgba(16,32,26,.32),0 3px 10px rgba(16,32,26,.12);
+  --sh-dialog:0 26px 54px -16px rgba(16,32,26,.34),0 4px 12px rgba(16,32,26,.10);
+}
+
+*{box-sizing:border-box}
+html{color-scheme:light}
+body{
+  margin:0;
+  background:
+    radial-gradient(rgba(28,38,33,.045) 1px, transparent 1.2px) 0 0/22px 22px,
+    linear-gradient(180deg,#EEEBE3 0%,#E8E4DA 100%);
+  color:var(--ink);
+  font:14px/1.5 var(--font);
+  -webkit-font-smoothing:antialiased;
+  text-rendering:optimizeLegibility;
+}
+a{color:inherit}
+svg{display:block}
+.ic{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.ic.sm{width:16px;height:16px}
+.ic.xs{width:14px;height:14px}
+.ic.lg{width:26px;height:26px;stroke-width:1.55}
+.logo{width:24px;height:24px;flex:none}
+
+/* ============================================================
+   MOCKUP DOCUMENT CHROME  (m-*)
+   ============================================================ */
+.m-doc{max-width:1200px;margin:0 auto;padding:26px 24px 80px;display:grid;grid-template-columns:190px minmax(0,900px);gap:28px;justify-content:center;align-items:start}
+.m-toc{position:sticky;top:22px;padding-top:6px}
+.m-toc-title{font-size:11px;font-weight:700;letter-spacing:.1em;text-transform:uppercase;color:var(--ink-3);margin:0 0 10px 10px}
+.m-toc a{display:flex;align-items:baseline;gap:8px;padding:6px 10px;border-radius:8px;text-decoration:none;font-size:12.5px;font-weight:600;color:var(--ink-2);line-height:17px}
+.m-toc a span{font-size:11px;font-weight:700;color:var(--ink-3);font-variant-numeric:tabular-nums;width:16px;flex:none}
+.m-toc a:hover{background:rgba(255,255,255,.6);color:var(--ink)}
+.m-toc .m-toc-note{margin:16px 10px 0;font-size:11.5px;line-height:16.5px;color:var(--ink-3)}
+
+.m-cover{
+  position:relative;overflow:hidden;border-radius:22px;color:#F6F3EA;
+  background:
+    radial-gradient(640px 320px at 88% 12%, rgba(140,196,162,.34), transparent 62%),
+    linear-gradient(140deg,#28664B 0%,#235C43 46%,#1A4935 100%);
+  padding:34px 38px 28px;
+  display:grid;grid-template-columns:1.3fr .7fr;gap:10px 20px;align-items:center;
+  box-shadow:0 28px 54px -30px rgba(18,48,35,.65),0 2px 6px rgba(18,48,35,.18);
+}
+.m-cover-brand{display:flex;align-items:center;gap:10px;font-size:13.5px;font-weight:700;letter-spacing:.01em;color:#EAF2EC}
+.m-cover h1{font:700 34px/39px var(--font-display);letter-spacing:-.03em;margin:18px 0 0;color:#FBF9F3}
+.m-cover p{margin:12px 0 0;max-width:470px;font-size:14px;line-height:21px;color:#D3E3D8}
+.m-cover-art{width:100%;max-width:250px;height:auto;justify-self:end}
+.m-cover-meta{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:7px;margin-top:18px;padding-top:16px;border-top:1px solid rgba(255,255,255,.14)}
+.m-cover-meta span{font-size:11.5px;font-weight:600;color:#DCE9DF;background:rgba(255,255,255,.09);border:1px solid rgba(255,255,255,.13);padding:4px 10px;border-radius:999px}
+.m-jump{margin:16px 2px 0;display:flex;flex-wrap:wrap;gap:6px}
+.m-jump a{font-size:12px;font-weight:600;text-decoration:none;color:var(--ink-2);background:rgba(255,255,255,.62);border:1px solid rgba(28,38,33,.1);border-radius:999px;padding:5px 11px}
+.m-jump a:hover{background:#fff;color:var(--ink)}
+
+.m-main{min-width:0}
+.m-sec{margin-top:54px;scroll-margin-top:20px}
+.m-sec-head{margin-bottom:18px}
+.m-sec-kicker{display:flex;align-items:center;gap:8px;font-size:11.5px;font-weight:700;letter-spacing:.09em;text-transform:uppercase;color:var(--accent-ink);margin-bottom:7px}
+.m-sec-kicker i{display:inline-block;width:18px;height:2px;border-radius:2px;background:var(--accent);opacity:.55}
+.m-sec h2{font:700 22px/28px var(--font-display);letter-spacing:-.025em;margin:0}
+.m-sec-head p{margin:6px 0 0;max-width:660px;font-size:13.5px;line-height:20px;color:var(--ink-2)}
+
+.m-item{margin:0 0 26px;scroll-margin-top:20px}
+.m-cap{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;padding-left:2px}
+.m-cap-id{font:700 11px/1 var(--mono);letter-spacing:.02em;color:var(--accent-ink);background:var(--accent-soft);border:1px solid var(--accent-line);padding:4px 7px;border-radius:6px}
+.m-cap-title{font-size:13px;font-weight:700;color:var(--ink)}
+.m-cap-tag{font-size:12px;color:var(--ink-3)}
+.m-cap-tag::before{content:"·";margin-right:8px;color:var(--line-strong)}
+.m-frame-wrap{overflow-x:auto;padding-bottom:6px}
+
+.m-specimens{display:flex;flex-wrap:wrap;gap:20px;align-items:flex-start;margin:0 0 26px}
+.m-spec{max-width:100%}
+.m-spec-cap{font-size:11.5px;font-weight:700;letter-spacing:.02em;color:var(--ink-3);margin:0 0 7px 2px}
+.m-spec-cap b{color:var(--ink);font-weight:700}
+.m-spec-row{display:flex;gap:18px;flex-wrap:wrap;align-items:flex-start}
+
+/* presentation surfaces used for specimens outside a window */
+.m-panel{background:#FBFAF6;border:1px solid rgba(28,38,33,.1);border-radius:16px;padding:18px 20px;box-shadow:0 12px 28px -22px rgba(28,38,33,.35)}
+.m-panel > h3{margin:0;font-size:13.5px;font-weight:700;letter-spacing:-.01em}
+.m-panel > .m-note{margin:3px 0 0;font-size:12px;line-height:17px;color:var(--ink-3)}
+
+.m-board{display:grid;gap:16px}
+.m-moods{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:12px}
+.m-mood{background:var(--paper);border:1px solid var(--line);border-radius:12px;padding:11px 12px}
+.m-mood b{display:block;font-size:12.5px;font-weight:700}
+.m-mood span{display:block;margin-top:2px;font-size:11.5px;line-height:16px;color:var(--ink-3)}
+.m-subhead{font-size:11px;font-weight:700;letter-spacing:.09em;text-transform:uppercase;color:var(--ink-3);margin:16px 0 0}
+.m-swatches{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:8px}
+.m-sw{border:1px solid var(--line);border-radius:12px;overflow:hidden;background:#fff}
+.m-sw .sw-color{height:44px;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:700}
+.m-sw .sw-meta{padding:7px 9px 8px}
+.m-sw b{display:block;font-size:12px;font-weight:700;line-height:15px}
+.m-sw code{display:block;font:11px/15px var(--mono);color:var(--ink-2);margin-top:2px}
+.m-sw small{display:block;font-size:11px;line-height:14.5px;color:var(--ink-3);margin-top:3px}
+.m-cols{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.m-type-row{display:flex;align-items:baseline;gap:14px;padding:9px 0;border-bottom:1px dashed var(--line)}
+.m-type-row:last-child{border-bottom:0;padding-bottom:0}
+.m-type-row .ty-meta{flex:none;width:142px;font:11px/15px var(--mono);color:var(--ink-3)}
+.m-type-row .ty-spec{min-width:0}
+.m-kit-label{font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-3);margin:14px 0 0}
+.m-kit-label:first-of-type{margin-top:0}
+.m-kit-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:8px}
+.m-kit-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.m-shape-row{display:flex;gap:12px;flex-wrap:wrap;margin-top:10px}
+.m-shape{width:64px}
+.m-shape i{display:block;height:44px;background:var(--surface);border:1px solid var(--line);margin-bottom:6px}
+.m-shape span{display:block;font-size:11px;line-height:14.5px;color:var(--ink-3)}
+.m-list{margin:8px 0 0;padding:0;list-style:none}
+.m-list li{position:relative;padding-left:14px;font-size:12.5px;line-height:19px;color:var(--ink-2);margin-top:4px}
+.m-list li::before{content:"";position:absolute;left:2px;top:8px;width:4px;height:4px;border-radius:50%;background:var(--accent);opacity:.65}
+.m-list b{color:var(--ink);font-weight:700}
+.m-icongrid{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px;margin-top:10px}
+.m-icon{display:flex;flex-direction:column;align-items:center;gap:5px;padding:9px 4px 8px;background:var(--paper);border:1px solid var(--line);border-radius:10px;color:var(--ink-2)}
+.m-icon span{font:10.5px/13px var(--mono);color:var(--ink-3)}
+.m-guard{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+.m-guard .m-panel{background:#FBFAF6}
+.m-guard h3{display:flex;align-items:center;gap:7px}
+.m-guard ul{margin:9px 0 0;padding:0;list-style:none}
+.m-guard li{font-size:12.5px;line-height:18px;color:var(--ink-2);padding:5px 0 5px 16px;position:relative;border-top:1px solid var(--line)}
+.m-guard li:first-child{border-top:0}
+.m-guard li::before{content:"";position:absolute;left:1px;top:12px;width:6px;height:6px;border-radius:50%}
+.m-guard .g-yes li::before{background:#3E8E68}
+.m-guard .g-no li::before{background:#C0675F}
+.m-guard .g-rule li::before{background:#C8A062}
+.m-flow{display:flex;flex-wrap:nowrap;gap:7px;align-items:stretch;margin-top:10px}
+.m-flow .m-step{flex:1 1 0;min-width:0;background:var(--paper);border:1px solid var(--line);border-radius:10px;padding:7px 9px;font-size:11.5px;line-height:15.5px;color:var(--ink-2)}
+.m-flow .m-arr{align-self:center;flex:none}
+.m-flow .m-step b{display:block;font-size:12px;color:var(--ink)}
+.m-flow .m-arr{color:var(--ink-3);font-size:13px}
+.m-footer{margin-top:46px;padding-top:16px;border-top:1px solid rgba(28,38,33,.12);font-size:12px;line-height:18px;color:var(--ink-3)}
+
+@media (max-width:1340px){
+  .m-doc{grid-template-columns:minmax(0,900px)!important;justify-content:center!important}
+  .m-toc{display:none}
+}
+@media (min-width:1341px){.m-jump{display:none}}
+@media (max-width:760px){
+  .m-cover{grid-template-columns:1fr;padding:26px 22px 22px}
+  .m-cover-art{display:none}
+  .m-cover h1{font-size:28px;line-height:33px}
+  .m-cols,.m-kit-grid,.m-guard{grid-template-columns:1fr}
+  .m-swatches{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .m-moods{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .m-icongrid{grid-template-columns:repeat(4,minmax(0,1fr))}
+}
+
+/* ============================================================
+   DESKTOP WINDOW FRAME  (900 x 600)
+   ============================================================ */
+.win{
+  width:900px;height:600px;overflow:hidden;position:relative;
+  display:flex;flex-direction:column;
+  background:var(--paper);color:var(--ink);
+  border-radius:14px;border:1px solid rgba(28,38,33,.12);
+  box-shadow:0 30px 60px -30px rgba(20,34,28,.45),0 3px 8px rgba(20,34,28,.08);
+  font-family:var(--font);font-size:14px;line-height:1.45;letter-spacing:0;text-align:left;
+}
+.tb{
+  flex:0 0 34px;height:34px;display:flex;align-items:center;gap:8px;
+  padding-left:13px;background:#F1EDE4;border-bottom:1px solid #E2DCD0;color:#4F5D56;
+  font-size:11.5px;font-weight:600;letter-spacing:.01em;user-select:none;
+}
+.tb .logo{width:15px;height:15px}
+.tb-title{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tb-btns{display:flex;align-self:stretch}
+.tb-btn{width:42px;display:grid;place-items:center;color:#5F6D66}
+.tb-btn svg{width:10px;height:10px;stroke:currentColor;fill:none;stroke-width:1.2;stroke-linecap:round}
+.appbar{flex:0 0 52px;height:52px;display:flex;align-items:center;gap:12px;padding:0 26px}
+.brand{display:flex;align-items:center;gap:9px;font-size:13.5px;font-weight:700;letter-spacing:-.01em;white-space:nowrap}
+.brand .logo{width:24px;height:24px}
+.nav{display:flex;gap:2px;margin-left:8px}
+.nav-item{display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 12px;border-radius:8px;font-size:12.5px;font-weight:600;color:var(--ink-2);white-space:nowrap}
+.nav-item.on{background:var(--accent-soft);color:var(--accent-ink)}
+.spacer{flex:1}
+.user{display:flex;align-items:center;gap:7px;font-size:12.5px;font-weight:600;color:var(--ink-2);white-space:nowrap}
+.avatar{width:26px;height:26px;border-radius:50%;background:var(--accent-soft);color:var(--accent-ink);display:grid;place-items:center;font-size:11px;font-weight:700;flex:none}
+
+.body{flex:1;min-height:0;display:flex;flex-direction:column;padding:16px 26px 14px}
+
+/* ============================================================
+   TYPE & PRIMITIVES
+   ============================================================ */
+.h1{font:700 22px/28px var(--font-display);letter-spacing:-.025em;margin:0;color:var(--ink)}
+.h2{font:700 16px/22px var(--font-display);letter-spacing:-.015em;margin:0;color:var(--ink)}
+.h3{font:600 14px/20px var(--font);letter-spacing:-.005em;margin:0;color:var(--ink)}
+.lead{font-size:13.5px;line-height:20px;color:var(--ink-2);margin:0}
+.small{font-size:12.5px;line-height:18px;color:var(--ink-2);margin:0}
+.tiny{font-size:11.5px;line-height:16px;color:var(--ink-3);margin:0}
+.eyebrow{font-size:10.5px;line-height:14px;font-weight:700;letter-spacing:.09em;text-transform:uppercase;color:var(--ink-3);margin:0}
+.mono{font-family:var(--mono);font-size:12px;letter-spacing:.01em}
+.b{font-weight:600;color:var(--ink)}
+.muted{color:var(--ink-3)}
+.center{text-align:center}
+
+/* buttons */
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;height:36px;padding:0 14px;border-radius:10px;border:1px solid transparent;background:transparent;color:var(--ink);font:600 13.5px/1 var(--font);letter-spacing:-.005em;white-space:nowrap;flex:none}
+.btn.lg{height:42px;padding:0 18px;font-size:14px;border-radius:11px}
+.btn.sm{height:30px;padding:0 10px;font-size:12.5px;border-radius:8px;gap:6px}
+.btn.xs{height:26px;padding:0 8px;font-size:12px;border-radius:7px;gap:5px}
+.btn.block{display:flex;width:100%}
+.btn .ic{width:16px;height:16px}
+.btn.sm .ic,.btn.xs .ic{width:14px;height:14px}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff;box-shadow:0 1px 2px rgba(18,48,35,.28),inset 0 1px 0 rgba(255,255,255,.13)}
+.btn.secondary{background:var(--surface);border-color:var(--line-strong);color:var(--ink);box-shadow:0 1px 2px rgba(28,38,33,.05)}
+.btn.ghost{color:var(--ink-2)}
+.btn.light{background:#F8F5EE;border-color:#F8F5EE;color:var(--accent-ink);box-shadow:0 1px 2px rgba(0,0,0,.16)}
+.btn.danger{background:var(--err);border-color:var(--err);color:#fff;box-shadow:0 1px 2px rgba(120,30,24,.25)}
+.btn.danger-outline{background:var(--surface);border-color:var(--err-line);color:var(--err)}
+.btn.quiet-danger{color:var(--ink-3);padding-left:6px;padding-right:6px}
+.btn.is-disabled{background:#ECE8DE;border-color:#DDD7CA;color:#5C6962;box-shadow:none}
+.focus-ring{box-shadow:0 0 0 2px var(--paper),0 0 0 4px #2E6B50!important}
+.link{color:var(--accent-ink);font-weight:600;text-decoration:underline;text-decoration-color:rgba(35,92,67,.38);text-underline-offset:2px;text-decoration-thickness:1px}
+
+/* chips */
+.chip{display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 10px;border-radius:999px;border:1px solid transparent;font-size:12px;font-weight:600;line-height:1;white-space:nowrap;flex:none}
+.chip .ic{width:13px;height:13px;stroke-width:2.1}
+.chip.neutral{background:#ECE8DE;color:#3F4D46}
+.chip.ok{background:var(--ok-bg);color:var(--ok);border-color:var(--ok-line)}
+.chip.warn{background:var(--warn-bg);color:var(--warn);border-color:var(--warn-line)}
+.chip.err{background:var(--err-bg);color:var(--err);border-color:var(--err-line)}
+.chip.info{background:var(--info-bg);color:var(--info);border-color:var(--info-line)}
+.chip.rec{background:var(--rec-bg);color:var(--rec);border-color:var(--rec-line)}
+.chip.plain{background:var(--surface);color:var(--ink-2);border-color:var(--line)}
+
+/* cards */
+.card{background:var(--surface);border:1px solid var(--line);border-radius:14px;box-shadow:var(--sh-rest)}
+.inset{background:var(--sand);border-radius:10px}
+
+/* banners */
+.banner{display:flex;align-items:flex-start;gap:9px;padding:9px 12px;border-radius:12px;border:1px solid transparent;font-size:12.5px;line-height:18px}
+.banner .ic{width:16px;height:16px;margin-top:1px}
+.banner.info{background:var(--info-bg);border-color:var(--info-line);color:#2C4863}
+.banner.warn{background:var(--warn-bg);border-color:var(--warn-line);color:#70400C}
+.banner.err{background:var(--err-bg);border-color:var(--err-line);color:#842C25}
+.banner b{font-weight:700}
+
+/* fields */
+.label{display:block;font-size:13px;font-weight:600;line-height:18px;color:var(--ink);margin-bottom:6px}
+.input{height:38px;display:flex;align-items:center;padding:0 12px;background:var(--surface);border:1px solid var(--line-strong);border-radius:8px;font-size:14px;color:var(--ink);box-shadow:inset 0 1px 2px rgba(28,38,33,.04);white-space:nowrap;overflow:hidden}
+.input.ph{color:#6B7771}
+.input.focused{border-color:var(--accent);box-shadow:0 0 0 3px rgba(35,92,67,.2),inset 0 1px 2px rgba(28,38,33,.03)}
+.help{font-size:12px;line-height:16.5px;color:var(--ink-3);margin:6px 0 0}
+.cbx{width:20px;height:20px;border-radius:6px;border:1.5px solid #97A39C;background:var(--surface);display:grid;place-items:center;flex:none;color:#fff;margin-top:1px}
+.cbx.on{background:var(--accent);border-color:var(--accent)}
+.cbx .ic{width:13px;height:13px;stroke-width:2.7}
+
+/* ticks, dots, bars, spinners */
+.tick{width:22px;height:22px;border-radius:50%;display:grid;place-items:center;flex:none}
+.tick .ic{width:14px;height:14px;stroke-width:2.2}
+.tick.ok{background:var(--ok-bg);color:var(--ok)}
+.tick.warn{background:var(--warn-bg);color:var(--warn)}
+.tick.err{background:var(--err-bg);color:var(--err)}
+.tick.neutral{background:#ECE8DE;color:var(--ink-3)}
+.badge-lg{width:54px;height:54px;border-radius:50%;display:grid;place-items:center;flex:none}
+.badge-lg .ic{width:26px;height:26px;stroke-width:2}
+.badge-lg.ok{background:var(--ok-bg);color:var(--ok)}
+.badge-lg.warn{background:var(--warn-bg);color:var(--warn)}
+.badge-lg.err{background:var(--err-bg);color:var(--err)}
+.recdot{width:10px;height:10px;border-radius:50%;background:var(--rec-dot);position:relative;flex:none}
+.recdot::after{content:"";position:absolute;inset:-4px;border-radius:50%;border:2px solid rgba(194,84,58,.34);animation:recpulse 2.4s ease-in-out infinite}
+@keyframes recpulse{0%,100%{transform:scale(.86);opacity:.85}50%{transform:scale(1.22);opacity:.25}}
+.spin{width:18px;height:18px;border-radius:50%;border:2px solid #D9D3C6;border-top-color:var(--accent);animation:spin 1.1s linear infinite;flex:none}
+.spin.lg{width:22px;height:22px}
+@keyframes spin{to{transform:rotate(360deg)}}
+.bar{height:8px;border-radius:99px;background:#E7E2D6;overflow:hidden}
+.bar > i{display:block;height:100%;border-radius:99px;background:var(--accent);transition:width .18s linear}
+.bar.ok > i{background:var(--ok)}
+
+@media (prefers-reduced-motion:reduce){
+  html{scroll-behavior:auto}
+  .recdot::after,.spin{animation:none}
+  .recdot::after{inset:-3px;opacity:.7}
+}
+
+/* ============================================================
+   WELCOME  (A1 / A2)
+   ============================================================ */
+.wel{flex:1;min-height:0;display:grid;grid-template-columns:418px 1fr}
+.wel-left{position:relative;overflow:hidden;display:flex;flex-direction:column;padding:26px 32px 0;background:linear-gradient(180deg,#EEF5F0 0%,#E3EFE7 100%);border-right:1px solid #DBE6DD}
+.wel-brand{display:flex;align-items:center;gap:9px;font-size:13.5px;font-weight:700;color:var(--accent-ink)}
+.wel-left h1{font:700 30px/35px var(--font-display);letter-spacing:-.03em;color:#153A2B;margin:22px 0 0}
+.wel-left .lead{margin-top:10px;color:#385146;font-size:13.5px;line-height:20px;max-width:330px}
+.wel-facts{margin-top:18px;display:flex;flex-direction:column;gap:11px;position:relative;z-index:1}
+.wel-fact{display:flex;align-items:flex-start;gap:10px}
+.fico{width:28px;height:28px;border-radius:9px;background:#FFFFFF;border:1px solid #D8E6DC;color:var(--accent);display:grid;place-items:center;flex:none;box-shadow:0 1px 2px rgba(28,38,33,.06)}
+.fico .ic{width:16px;height:16px}
+.wel-fact b{display:block;font-size:12.5px;line-height:16px;font-weight:700;color:#1C342A;margin-bottom:1px}
+.wel-fact span{display:block;font-size:12px;line-height:16.5px;color:#4A5F55;max-width:270px}
+.wel-art{position:absolute;right:-18px;bottom:-14px;width:176px;opacity:.55;pointer-events:none}
+.wel-right{background:var(--surface);padding:34px 44px;display:flex;flex-direction:column;justify-content:center}
+.wel-right h2{font:700 18px/24px var(--font-display);letter-spacing:-.02em;margin:0 0 16px}
+.consent{display:flex;align-items:flex-start;gap:10px;margin-top:16px;font-size:13px;line-height:19px;color:var(--ink-2)}
+.consent .link{white-space:nowrap}
+.wel-right .btn{margin-top:18px}
+.wel-foot{margin-top:12px;text-align:center}
+
+/* ============================================================
+   HOME  (B1 empty / B2 returning + offline)
+   ============================================================ */
+.greet{display:flex;flex-direction:column;gap:1px}
+.hero{position:relative;overflow:hidden;border-radius:16px;padding:20px 24px;display:flex;align-items:center;gap:10px;min-height:190px;color:#F8F5EE;background:linear-gradient(135deg,#28654A 0%,#21573F 58%,#1B4935 100%);box-shadow:0 14px 26px -18px rgba(20,54,39,.6)}
+.hero-copy{position:relative;z-index:1;max-width:468px}
+.hero h2{font:700 20px/26px var(--font-display);letter-spacing:-.02em;color:#FCFAF5;margin:0}
+.hero p{margin:7px 0 15px;font-size:13px;line-height:19.5px;color:#D5E4DA}
+.hero-art{width:222px;height:158px;flex:none;margin-left:auto;margin-right:-12px}
+.sec-row{display:flex;align-items:baseline;gap:10px;margin:14px 2px 7px}
+.sec-row .h3{flex:1}
+.sec-link{font-size:12.5px;font-weight:600;color:var(--accent-ink);text-decoration:none}
+.list{background:var(--surface);border:1px solid var(--line);border-radius:14px;overflow:hidden;box-shadow:var(--sh-rest)}
+.lrow{display:flex;align-items:center;gap:12px;height:54px;padding:0 14px 0 16px;border-bottom:1px solid var(--line)}
+.lrow:last-child{border-bottom:0}
+.lrow .lmain{flex:1;min-width:0}
+.lrow .lt{font-size:13.5px;line-height:18px;font-weight:600;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lrow .lm{font-size:12px;line-height:16px;color:var(--ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lrow .lacts{display:flex;align-items:center;gap:6px;flex:none}
+.trustline{display:flex;align-items:center;justify-content:center;gap:7px;margin-top:auto;padding-top:10px;color:var(--ink-3);font-size:12px;line-height:16px}
+.trustline .ic{width:14px;height:14px}
+.emptybox{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:14px 20px;border-radius:14px;background:var(--surface);border:1px dashed var(--line-strong)}
+.emptybox .eic{width:38px;height:38px;border-radius:12px;background:var(--sand);color:var(--ink-3);display:grid;place-items:center;margin-bottom:8px}
+.emptybox .et{font-size:13.5px;font-weight:600;color:var(--ink);line-height:18px}
+.emptybox .es{font-size:12.5px;line-height:18px;color:var(--ink-3);max-width:360px;margin-top:2px}
+.duo{display:grid;grid-template-columns:1.08fr .92fr;gap:12px}
+.duo .card{padding:14px 16px 15px;display:flex;flex-direction:column;min-height:128px}
+.duo .card.cont{background:linear-gradient(180deg,#FFFFFF 0%,#F3F8F4 100%);border-color:var(--accent-line)}
+.duo-top{display:flex;gap:11px;align-items:center}
+.duo h3{font:700 15px/20px var(--font-display);letter-spacing:-.015em;margin:0}
+.duo .dm{font-size:12px;line-height:16.5px;color:var(--ink-3);margin-top:2px}
+.duo .btn{margin-top:auto;align-self:flex-start}
+.thumb{width:56px;height:56px;flex:none}
+.thumb.lg{width:64px;height:64px}
+
+/* ============================================================
+   CONTRIBUTIONS  (B3)
+   ============================================================ */
+.pagetop{display:flex;align-items:flex-end;gap:12px}
+.pagetop .pinfo{flex:1;min-width:0}
+.pagetop .h1{margin-bottom:3px}
+.filters{display:inline-flex;flex-wrap:wrap;gap:2px;padding:3px;background:var(--sand);border:1px solid var(--line);border-radius:10px;align-self:flex-start}
+.filters span{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 10px;border-radius:7px;font-size:12.5px;font-weight:600;color:var(--ink-2);white-space:nowrap}
+.filters span em{font-style:normal;font-size:11px;font-weight:700;color:var(--ink-3);font-variant-numeric:tabular-nums}
+.filters span.on{background:var(--surface);color:var(--ink);box-shadow:0 1px 2px rgba(28,38,33,.1)}
+.filters span.on em{color:var(--accent-ink)}
+.srow{display:flex;align-items:center;gap:10px;height:57px;padding:0 12px 0 16px;border-bottom:1px solid var(--line)}
+.srow:last-child{border-bottom:0}
+.srow .lmain{flex:1;min-width:0}
+.srow .lt{font-size:13.5px;line-height:18px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.srow .lm{font-size:12px;line-height:16px;color:var(--ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.srow .lacts{display:flex;align-items:center;gap:4px;flex:none}
+.srow .chip{width:106px;justify-content:center;margin-right:4px}
+.listfoot{display:flex;align-items:center;gap:10px;margin-top:10px;font-size:12px;color:var(--ink-3)}
+
+/* ============================================================
+   COMPANION  (C1) + game window illustration
+   ============================================================ */
+.win.desk{display:block;background:radial-gradient(520px 340px at 82% 18%,#DDE9E3 0%,transparent 70%),linear-gradient(142deg,#D6E2DD 0%,#C7D7D1 52%,#BCCEC8 100%)}
+.gamewin{position:absolute;left:22px;top:24px;width:610px;height:552px;display:flex;flex-direction:column;border-radius:12px;overflow:hidden;background:#fff;box-shadow:0 34px 64px -26px rgba(14,30,24,.52),0 2px 8px rgba(14,30,24,.16)}
+.gamewin .tb{background:#F1EDE4}
+.gameart{flex:1;min-height:0;width:100%}
+.companion{position:absolute;left:520px;top:66px;width:346px;background:var(--surface);border:1px solid rgba(28,38,33,.13);border-radius:16px;padding:10px 14px 12px;box-shadow:0 28px 56px -18px rgba(12,28,22,.46),0 4px 12px rgba(12,28,22,.14)}
+.companion.static{position:static;width:340px;box-shadow:var(--sh-float)}
+.cmp-head{display:flex;align-items:center;gap:7px;font-size:11.5px;font-weight:600;color:var(--ink-3);padding-bottom:8px;border-bottom:1px solid var(--line);margin-bottom:10px}
+.cmp-head .logo{width:16px;height:16px}
+.cmp-status{display:flex;align-items:center;gap:9px}
+.cmp-state{font:700 17px/22px var(--font-display);letter-spacing:-.015em;color:var(--ink);flex:1}
+.cmp-sub{font-size:12.5px;line-height:18px;color:var(--ink-2);margin:4px 0 12px;padding-left:19px}
+.cmp-actions{display:flex;gap:8px}
+.cmp-actions .btn.primary{flex:1}
+.cmp-foot{margin-top:10px;text-align:center;font-size:11.5px;line-height:16px;color:var(--ink-3)}
+.toastwin{width:340px;background:var(--surface);border:1px solid rgba(28,38,33,.12);border-radius:14px;padding:12px 14px;box-shadow:var(--sh-float)}
+.toast-top{display:flex;align-items:center;gap:8px;font-size:11.5px;font-weight:600;color:var(--ink-3);margin-bottom:6px}
+.toast-top .logo{width:16px;height:16px}
+.toastwin b{display:block;font-size:13.5px;font-weight:600;line-height:18px}
+.toastwin p{margin:2px 0 0;font-size:12.5px;line-height:18px;color:var(--ink-2)}
+
+/* ============================================================
+   SAVING  (D0) + validation results (D1–D3)
+   ============================================================ */
+.savewrap{width:560px;margin:14px auto 0;display:flex;flex-direction:column}
+.savewrap .h1{margin-top:2px}
+.savewrap .lead{margin-top:5px}
+.steps{margin-top:14px;padding:4px 18px;background:var(--surface);border:1px solid var(--line);border-radius:14px;box-shadow:var(--sh-rest)}
+.step{display:flex;align-items:flex-start;gap:11px;padding:11px 0;border-bottom:1px solid var(--line)}
+.step:last-child{border-bottom:0}
+.step .sbody{flex:1;min-width:0}
+.step .st{font-size:13.5px;line-height:19px;font-weight:600;color:var(--ink)}
+.step .ss{font-size:12.5px;line-height:17px;color:var(--ink-3);margin-top:1px}
+.step .tick,.step .spin{margin-top:0}
+.step .pct{font-size:12px;font-weight:600;color:var(--ink-2);font-variant-numeric:tabular-nums;margin-left:auto;padding-top:1px}
+.step .bar{margin-top:8px}
+.savenote{display:flex;align-items:flex-start;gap:8px;margin:14px auto 0;max-width:470px;font-size:12.5px;line-height:18px;color:var(--ink-2);text-align:left}
+.savenote .ic{width:16px;height:16px;margin-top:1px;color:var(--ink-3)}
+
+.flow{flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;padding:14px 26px 12px}
+.result-h{font:700 22px/28px var(--font-display);letter-spacing:-.025em;margin:11px 0 0;text-align:center}
+.result-lead{max-width:622px;margin:5px 0 0;text-align:center;font-size:13.5px;line-height:20px;color:var(--ink-2)}
+.checkcard{width:100%;max-width:624px;margin-top:13px;padding:2px 16px;background:var(--surface);border:1px solid var(--line);border-radius:14px;box-shadow:var(--sh-rest)}
+.crow{display:flex;align-items:center;gap:10px;min-height:45px;padding:7px 0;border-bottom:1px solid var(--line)}
+.crow:last-child{border-bottom:0}
+.crow .ct{flex:none;width:138px;font-size:13px;font-weight:600;color:var(--ink)}
+.crow .cd{font-size:12.5px;line-height:17px;color:var(--ink-2)}
+.savedstrip{width:100%;max-width:624px;margin-top:10px;display:flex;align-items:center;gap:8px;padding:9px 12px;background:var(--sand);border-radius:10px;font-size:12.5px;line-height:17px;color:var(--ink-2)}
+.savedstrip .ic{width:16px;height:16px;color:var(--ink-3)}
+.savedstrip b{font-weight:600;color:var(--ink)}
+.savedstrip .grow{flex:1;min-width:0}
+.savedstrip .slink{font-size:12.5px;font-weight:600;color:var(--accent-ink);white-space:nowrap}
+.result-actions{display:flex;align-items:center;gap:10px;margin-top:13px}
+.result-tiny{margin-top:9px;text-align:center}
+
+/* ============================================================
+   SHARE  (E1–E4)
+   ============================================================ */
+.share-top{display:flex;align-items:center;gap:8px}
+.back{display:inline-flex;align-items:center;gap:5px;font-size:12.5px;font-weight:600;color:var(--ink-3);white-space:nowrap}
+.back .ic{width:14px;height:14px}
+.share-head{margin-top:6px}
+.share-head .h1{display:flex;align-items:center;gap:10px}
+.share-lead{margin-top:4px}
+.share-grid{display:grid;grid-template-columns:minmax(0,1fr) 312px;gap:16px;margin-top:11px;align-items:start}
+.stack{display:flex;flex-direction:column;gap:10px}
+.scard{padding:11px 12px;display:flex;align-items:center;gap:11px}
+.scard .si{flex:1;min-width:0}
+.scard .st{font-size:14px;font-weight:600;line-height:19px}
+.scard .sm{font-size:12px;line-height:16.5px;color:var(--ink-3)}
+.scard .sc-state{display:flex;align-items:center;gap:5px;margin-top:4px;font-size:12px;font-weight:600;line-height:16px}
+.scard .sc-state.ok{color:var(--ok)}
+.scard .sc-state.info{color:var(--info)}
+.scard .sc-state .ic{width:13px;height:13px;stroke-width:2.2}
+.sent{padding:12px 14px}
+.sent .h3{margin-bottom:8px}
+.sent-row{display:flex;align-items:flex-start;gap:8px;font-size:12.5px;line-height:18px;color:var(--ink-2);margin-top:5px}
+.sent-row .tick{width:18px;height:18px;margin-top:0}
+.sent-row .tick .ic{width:11px;height:11px;stroke-width:2.6}
+.sent-row b{font-weight:600;color:var(--ink)}
+.sent-rule{height:1px;background:var(--line);margin:10px 0 8px}
+.sent-note{display:flex;align-items:flex-start;gap:7px;font-size:12px;line-height:17px;color:var(--ink-3)}
+.sent-note .ic{width:14px;height:14px;margin-top:1px}
+.side-card{padding:14px 14px 13px}
+.side-card.compact{padding:11px 14px 11px}
+.side-card.compact p{margin:7px 0 8px}
+.side-card.compact .tiny{margin-top:7px}
+.sc-head{display:flex;align-items:center;gap:10px}
+.stile{width:34px;height:34px;border-radius:10px;display:grid;place-items:center;flex:none}
+.stile.accent{background:var(--accent-soft);color:var(--accent-ink)}
+.stile.ok{background:var(--ok-bg);color:var(--ok)}
+.stile.muted{background:var(--sand);color:var(--ink-2)}
+.stile .ic{width:18px;height:18px}
+.side-card .h3{flex:1}
+.side-card p{margin:8px 0 10px;font-size:12.5px;line-height:18px;color:var(--ink-2)}
+.side-card .tiny{margin-top:8px}
+.pct-head{font-size:12.5px;font-weight:600;color:var(--ink-2);font-variant-numeric:tabular-nums}
+.upload-caption{display:flex;justify-content:space-between;gap:8px;margin-top:7px;font-size:12px;line-height:16.5px;color:var(--ink-3)}
+.receipt{margin-top:9px;padding:8px 10px;border:1px solid var(--line);border-radius:9px;background:var(--paper);display:flex;align-items:center;gap:8px}
+.receipt span{font-size:11px;font-weight:700;letter-spacing:.07em;text-transform:uppercase;color:var(--ink-3)}
+.receipt b{font:600 12.5px/16px var(--mono);letter-spacing:.03em;color:var(--ink)}
+.delete-line{margin-top:2px;padding-left:2px}
+
+/* ============================================================
+   SETTINGS / ABOUT  (F1 / F2)
+   ============================================================ */
+.set-head{display:flex;align-items:flex-start;gap:12px;margin-bottom:9px}
+.set-head .pinfo{flex:1;min-width:0}
+.set-head .h1{margin-bottom:3px}
+.about-link{font-size:12.5px;font-weight:600;color:var(--accent-ink);text-decoration:none;white-space:nowrap;padding-top:5px}
+.set-card{margin-bottom:10px;padding:2px 16px}
+.set-row{display:flex;align-items:center;gap:14px;padding:10px 0;border-bottom:1px solid var(--line);min-height:52px}
+.set-row:last-child{border-bottom:0}
+.set-row .info{flex:1;min-width:0}
+.set-row .lab{font-size:13px;font-weight:600;line-height:18px;color:var(--ink)}
+.set-row .hlp{font-size:12px;line-height:16.5px;color:var(--ink-3);margin-top:1px}
+.set-row .ctl{display:flex;align-items:center;gap:8px;flex:none}
+.namebox{width:196px}
+.statement{display:flex;align-items:center;gap:9px;margin:10px 0 2px;padding:9px 11px;border-radius:10px;background:var(--accent-soft);color:var(--accent-ink);font-size:12.5px;font-weight:600;line-height:17px}
+.statement .ic{width:16px;height:16px;flex:none}
+.about-hero{display:flex;align-items:center;gap:13px;margin-top:8px}
+.about-hero .logo{width:44px;height:44px}
+.about-hero h1{font:700 20px/25px var(--font-display);letter-spacing:-.02em;margin:0}
+.about-hero p{margin:2px 0 0;font-size:12.5px;color:var(--ink-3)}
+.about-para{margin:11px 0 0;font-size:13.5px;line-height:20px;color:var(--ink-2);max-width:720px}
+.trustcall{display:flex;align-items:center;gap:10px;margin-top:11px;padding:10px 12px;border-radius:11px;background:var(--accent-soft);border:1px solid var(--accent-line);color:var(--accent-ink);font-size:12.5px;line-height:18px;font-weight:600}
+.trustcall .ic{width:18px;height:18px;flex:none}
+.about-list{margin-top:10px;padding:0 16px}
+.about-list .set-row{min-height:47px;padding:8px 0}
+.about-foot{margin-top:9px;font-size:11.5px;line-height:16.5px;color:var(--ink-3)}
+
+/* ============================================================
+   DIALOG & STANDALONE SPECIMENS
+   ============================================================ */
+.dialog{width:560px;background:var(--surface);border:1px solid rgba(28,38,33,.12);border-radius:16px;box-shadow:var(--sh-dialog);overflow:hidden}
+.dialog.narrow{width:432px}
+.dialog-head{display:flex;align-items:flex-start;gap:12px;padding:18px 20px 0}
+.dialog-head .dh{flex:1;min-width:0}
+.dialog-head h3{margin:0;font:700 17px/23px var(--font-display);letter-spacing:-.015em}
+.dialog-head .dsub{margin-top:2px;font-size:12px;color:var(--ink-3)}
+.xclose{width:28px;height:28px;border-radius:8px;display:grid;place-items:center;color:var(--ink-3);flex:none}
+.xclose .ic{width:15px;height:15px}
+.dialog-body{padding:12px 20px 18px}
+.dialog-body p{margin:0;font-size:13.5px;line-height:20px;color:var(--ink-2)}
+.dialog-body p + p{margin-top:9px}
+.agree-sec{display:flex;gap:10px;margin-top:10px}
+.agree-sec .num{width:20px;height:20px;border-radius:7px;background:var(--accent-soft);color:var(--accent-ink);font-size:11px;font-weight:700;display:grid;place-items:center;flex:none;margin-top:1px}
+.agree-sec b{display:block;font-size:12.5px;font-weight:700;color:var(--ink);line-height:18px}
+.agree-sec span{display:block;font-size:12.5px;line-height:18px;color:var(--ink-2)}
+.agree-foot{margin-top:12px;padding:9px 11px;border-radius:9px;background:var(--sand);font-size:12px;line-height:17px;color:var(--ink-2)}
+.dialog-actions{display:flex;align-items:center;justify-content:flex-end;gap:9px;margin-top:14px}
+.dialog-actions .tiny{margin-right:auto}
+.dialog-inset{display:flex;align-items:flex-start;gap:8px;margin-top:11px;padding:9px 10px;border-radius:10px;background:var(--sand);font-size:12.5px;line-height:18px;color:var(--ink-2)}
+.dialog-inset .ic{width:16px;height:16px;margin-top:1px;color:var(--ink-3);flex:none}
+.savefail{width:560px;background:var(--surface);border:1px solid rgba(28,38,33,.12);border-radius:16px;box-shadow:var(--sh-dialog);padding:18px 20px 18px;display:flex;gap:14px;align-items:flex-start}
+.savefail .sb{flex:1;min-width:0}
+.savefail h3{margin:0;font:700 17px/23px var(--font-display);letter-spacing:-.015em}
+.savefail p{margin:4px 0 0;font-size:13px;line-height:19px;color:var(--ink-2)}
+.savefail .what{margin-top:9px;padding:8px 10px;border-radius:9px;background:var(--sand);font-size:12px;line-height:17px;color:var(--ink-2)}
+.savefail .acts{display:flex;gap:8px;margin-top:12px}
+.banner-demo{width:720px}
+.banner-demo .banner{padding:11px 14px}
+</style>
+</head>
+<body>
+
+<!-- ============================================================
+     INLINE SVG SPRITE — original icons, no external assets
+     ============================================================ -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <defs>
+    <clipPath id="clip-thumb"><rect width="56" height="56" rx="13"/></clipPath>
+  </defs>
+
+  <symbol id="i-logo" viewBox="0 0 24 24">
+    <rect width="24" height="24" rx="7" fill="#235C43"/>
+    <path d="M12 18.4v-6.8" stroke="#F8F3E8" stroke-width="1.9" stroke-linecap="round" fill="none"/>
+    <path d="M11.9 12.4C8.8 12.4 6.7 10.8 6.5 7.7c3.1 0 5.2 1.6 5.4 4.7z" fill="#F8F3E8"/>
+    <path d="M12.5 11.2c.2-2.9 2.1-4.5 5.3-4.7-.2 2.9-2.2 4.5-5.3 4.7z" fill="#A9D6B8"/>
+  </symbol>
+  <symbol id="i-logo-rev" viewBox="0 0 24 24">
+    <rect width="24" height="24" rx="7" fill="#F8F3E8"/>
+    <path d="M12 18.4v-6.8" stroke="#235C43" stroke-width="1.9" stroke-linecap="round" fill="none"/>
+    <path d="M11.9 12.4C8.8 12.4 6.7 10.8 6.5 7.7c3.1 0 5.2 1.6 5.4 4.7z" fill="#235C43"/>
+    <path d="M12.5 11.2c.2-2.9 2.1-4.5 5.3-4.7-.2 2.9-2.2 4.5-5.3 4.7z" fill="#6BA383"/>
+  </symbol>
+
+  <symbol id="i-check" viewBox="0 0 20 20"><path d="M4.3 10.5l3.6 3.6 7.8-8.1"/></symbol>
+  <symbol id="i-x" viewBox="0 0 20 20"><path d="M5 5l10 10M15 5L5 15"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 20 20"><path d="M10 4.2v11.6M4.2 10h11.6"/></symbol>
+  <symbol id="i-play" viewBox="0 0 20 20"><path d="M6.8 4.9v10.2l8-5.1z"/></symbol>
+  <symbol id="i-right" viewBox="0 0 20 20"><path d="M4 10h11.4M10.8 5.4L15.4 10l-4.6 4.6"/></symbol>
+  <symbol id="i-left" viewBox="0 0 20 20"><path d="M16 10H4.6M9.2 5.4L4.6 10l4.6 4.6"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 20 20"><path d="M10 3.1l7.3 12.5a.9.9 0 01-.8 1.4H3.5a.9.9 0 01-.8-1.4z"/><path d="M10 8.1v3.7"/><circle cx="10" cy="14.3" r=".65" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-info" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7.2"/><path d="M10 9.1v4.3"/><circle cx="10" cy="6.5" r=".65" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 20 20"><path d="M3 6.1A1.7 1.7 0 014.7 4.4h3l1.7 1.9h5.9A1.7 1.7 0 0117 8v5.9a1.7 1.7 0 01-1.7 1.7H4.7A1.7 1.7 0 013 13.9z"/></symbol>
+  <symbol id="i-upload" viewBox="0 0 20 20"><path d="M10 12.6V4.2M6.4 7.6L10 4l3.6 3.6"/><path d="M4 12.6v1.9A1.6 1.6 0 005.6 16h8.8a1.6 1.6 0 001.6-1.5v-1.9"/></symbol>
+  <symbol id="i-export" viewBox="0 0 20 20"><path d="M9 5H5.6A1.6 1.6 0 004 6.6v7.8A1.6 1.6 0 005.6 16h7.8a1.6 1.6 0 001.6-1.6V11"/><path d="M11.4 4.5H16V9M16 4.6l-5.8 5.8"/></symbol>
+  <symbol id="i-cloud-off" viewBox="0 0 20 20"><path d="M7.4 14.9h6.7a3 3 0 00.6-5.9 4.7 4.7 0 00-2.3-3.3"/><path d="M9.5 5.4a4.7 4.7 0 00-3.1 2.4 3.3 3.3 0 00-1 5.9"/><path d="M4 4l12 12"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 20 20"><path d="M4.5 6.2h11M8 6.2V4.9a1 1 0 011-1h2a1 1 0 011 1v1.3M6 6.2l.6 8.6a1.4 1.4 0 001.4 1.3h4a1.4 1.4 0 001.4-1.3l.6-8.6"/><path d="M8.5 9v4.2M11.5 9v4.2"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 20 20"><path d="M10 2.9l6 2.3v4.5c0 3.6-2.4 6.1-6 7.3-3.6-1.2-6-3.7-6-7.3V5.2z"/><path d="M7.5 9.9l1.8 1.9 3.3-3.6"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 20 20"><rect x="4.8" y="9" width="10.4" height="7.3" rx="1.7"/><path d="M7.2 9V6.6a2.8 2.8 0 015.6 0V9"/></symbol>
+  <symbol id="i-receipt" viewBox="0 0 20 20"><path d="M5.5 3.4h9v13.2l-1.8-1.2-1.8 1.2-1.8-1.2-1.8 1.2-1.8-1.2z"/><path d="M8 7.2h4M8 10.2h4"/></symbol>
+  <symbol id="i-hide" viewBox="0 0 20 20"><path d="M4 6.4h12M8 12.6l2 2 2-2"/></symbol>
+  <symbol id="i-retry" viewBox="0 0 20 20"><path d="M15.6 10a5.6 5.6 0 11-1.7-4"/><path d="M15.7 4v3.8h-3.8"/></symbol>
+  <symbol id="i-external" viewBox="0 0 20 20"><path d="M11 3.8h5.2V9M16.2 3.8L9.6 10.4"/><path d="M9 5.5H5.8A1.3 1.3 0 004.5 6.8v7.4a1.3 1.3 0 001.3 1.3h7.4a1.3 1.3 0 001.3-1.3V11"/></symbol>
+  <symbol id="i-screen" viewBox="0 0 20 20"><rect x="3" y="4" width="14" height="9.4" rx="1.7"/><path d="M10 13.4v2.5M7 15.9h6"/></symbol>
+  <symbol id="i-controls" viewBox="0 0 20 20"><rect x="3.4" y="3.4" width="13.2" height="13.2" rx="3.4"/><path d="M10 6.8v6.4M6.8 10h6.4"/></symbol>
+  <symbol id="i-mic-off" viewBox="0 0 20 20"><rect x="7.5" y="3" width="5" height="8" rx="2.5"/><path d="M5 9.5a5 5 0 0010 0M10 14.5V17"/><path d="M4 4l12 12"/></symbol>
+  <symbol id="i-world" viewBox="0 0 20 20"><path d="M10 2.8l6.3 3.4v7.5L10 17.2l-6.3-3.5V6.2z"/><path d="M3.9 6.3L10 9.7l6.1-3.4M10 9.7v7.3"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 20 20"><circle cx="10" cy="10" r="2.6"/><path d="M10 3v2.1M10 14.9V17M3 10h2.1M14.9 10H17M5.1 5.1l1.5 1.5M13.4 13.4l1.5 1.5M14.9 5.1l-1.5 1.5M6.6 13.4l-1.5 1.5"/></symbol>
+  <symbol id="i-play-circle" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7.2"/><path d="M8.4 7.2l4.4 2.8-4.4 2.8z"/></symbol>
+  <symbol id="i-tray" viewBox="0 0 20 20"><path d="M3.4 11.2h3.8l1.2 2h3.2l1.2-2h3.8"/><path d="M5 4.2h10l1.6 7v3.4A1.6 1.6 0 0115 16.2H5a1.6 1.6 0 01-1.6-1.6v-3.4z"/></symbol>
+
+  <!-- original flat illustration: cream block + sprout (for pine backgrounds) -->
+  <symbol id="art-grow" viewBox="0 0 240 170">
+    <circle cx="124" cy="90" r="76" fill="rgba(255,255,255,.065)"/>
+    <path d="M30 40l12-6 12 6-12 6z" fill="#EADEBE" opacity=".85"/>
+    <path d="M30 40l12 6v12l-12-6z" fill="#CDBD97" opacity=".85"/>
+    <path d="M54 40l-12 6v12l12-6z" fill="#B9A780" opacity=".85"/>
+    <path d="M196 118l10-5 10 5-10 5z" fill="#EADEBE" opacity=".75"/>
+    <path d="M196 118l10 5v10l-10-5z" fill="#CDBD97" opacity=".75"/>
+    <path d="M216 118l-10 5v10l10-5z" fill="#B9A780" opacity=".75"/>
+    <path d="M120 28l62 30-62 30-62-30z" fill="#F8F2E2"/>
+    <path d="M58 58l62 30v54l-62-30z" fill="#E4D6B6"/>
+    <path d="M182 58l-62 30v54l62-30z" fill="#CFBF9A"/>
+    <path d="M120 84V54" stroke="#F8F2E2" stroke-width="4.6" stroke-linecap="round" fill="none"/>
+    <path d="M120 66c-17-1-27-10-28-25 16 0 26 9 28 25z" fill="#9CD2AE"/>
+    <path d="M121 57c1-16 11-26 28-27-1 16-11 26-28 27z" fill="#6FB28A"/>
+    <circle cx="204" cy="36" r="2.2" fill="#F8F2E2" opacity=".55"/>
+    <circle cx="42" cy="104" r="1.8" fill="#F8F2E2" opacity=".4"/>
+  </symbol>
+
+  <!-- original flat world thumbnail -->
+  <symbol id="art-thumb" viewBox="0 0 56 56">
+    <g clip-path="url(#clip-thumb)">
+      <rect width="56" height="56" fill="#D9ECE6"/>
+      <rect x="30" y="9" width="10" height="10" rx="2" fill="#F5DFAE"/>
+      <rect x="8" y="24" width="15" height="10" rx="2" fill="#5C9F7F"/>
+      <rect x="12" y="33" width="5" height="10" fill="#8A6A4A"/>
+      <rect x="34" y="27" width="7" height="7" rx="1.5" fill="#7DB391"/>
+      <rect x="0" y="37" width="56" height="8" fill="#8FC2A6"/>
+      <rect x="0" y="45" width="56" height="11" fill="#74AC8E"/>
+      <rect x="20" y="17" width="4" height="4" rx="1" fill="#FFFFFF" opacity=".7"/>
+      <rect x="38" y="16" width="3" height="3" rx="1" fill="#FFFFFF" opacity=".55"/>
+    </g>
+  </symbol>
+</svg>
+
+<div class="m-doc">
+  <!-- sticky table of contents (wide screens) -->
+  <aside class="m-toc" aria-label="Mockup contents">
+    <p class="m-toc-title">Mockup</p>
+    <a href="#direction"><span>01</span>Direction</a>
+    <a href="#welcome"><span>02</span>Welcome &amp; consent</a>
+    <a href="#home"><span>03</span>Home</a>
+    <a href="#sessions"><span>04</span>Your sessions</a>
+    <a href="#companion"><span>05</span>Recording companion</a>
+    <a href="#saving"><span>06</span>Stop &amp; Save</a>
+    <a href="#results"><span>07</span>Validation results</a>
+    <a href="#share"><span>08</span>Share, export, upload</a>
+    <a href="#settings"><span>09</span>Settings &amp; About</a>
+    <a href="#guardrails"><span>10</span>Guardrails</a>
+    <p class="m-toc-note">Static page. No JavaScript, no external fonts or images. Each window is shown at 900 × 600.</p>
+  </aside>
+
+  <main class="m-main">
+    <!-- ====================== COVER ====================== -->
+    <header class="m-cover">
+      <div>
+        <div class="m-cover-brand"><svg class="logo" style="width:28px;height:28px"><use href="#i-logo-rev"/></svg> Ferncove Recorder</div>
+        <h1>Play normally.<br>Help a small AI learn.</h1>
+        <p>Visual direction, screens, states, and microcopy for a calm Windows-first app that collects human gameplay data for the Ferncove project.</p>
+      </div>
+      <svg class="m-cover-art" viewBox="0 0 240 170" aria-hidden="true"><use href="#art-grow"/></svg>
+      <div class="m-cover-meta">
+        <span>Windows desktop · 900 × 600</span>
+        <span>v1.0 · December 2026</span>
+        <span>Light-first · High-DPI · Keyboard accessible</span>
+        <span>Local-first · Upload is always opt-in</span>
+      </div>
+    </header>
+    <nav class="m-jump" aria-label="Jump to a section">
+      <a href="#direction">01 Direction</a><a href="#welcome">02 Welcome</a><a href="#home">03 Home</a><a href="#sessions">04 Sessions</a><a href="#companion">05 Companion</a><a href="#saving">06 Stop &amp; Save</a><a href="#results">07 Results</a><a href="#share">08 Share</a><a href="#settings">09 Settings</a><a href="#guardrails">10 Guardrails</a>
+    </nav>
+
+    <!-- ====================== 01 DIRECTION ====================== -->
+    <section class="m-sec" id="direction">
+      <div class="m-sec-head">
+        <div class="m-sec-kicker"><i></i>01 · Visual direction</div>
+        <h2>Quiet, warm, and plainly yours.</h2>
+        <p>Ferncove Recorder should feel like a well-made notes app, not a game launcher or a developer tool. The game is the exciting part. The app is the calm, dependable place around it: one pine-green action per screen, warm paper surfaces, short sentences, and nothing that ticks, scores, or nags.</p>
+      </div>
+
+      <div class="m-board">
+        <!-- mood -->
+        <div class="m-panel">
+          <h3>Mood</h3>
+          <p class="m-note">A Saturday morning with nowhere to be. The only saturated colour on most screens is the single next step.</p>
+          <div class="m-moods">
+            <div class="m-mood"><b>Quiet</b><span>Nothing moves unless something is really happening.</span></div>
+            <div class="m-mood"><b>Warm</b><span>Paper and pine instead of stark white and cold grey.</span></div>
+            <div class="m-mood"><b>Plain-spoken</b><span>Session, world, share. No jargon, no logs.</span></div>
+            <div class="m-mood"><b>Yours</b><span>Local first. Sharing is always one deliberate click.</span></div>
+          </div>
+        </div>
+
+        <!-- palette -->
+        <div class="m-panel">
+          <h3>Colour palette</h3>
+          <p class="m-note">Text/background pairs below meet WCAG AA (4.5:1 or better) at their intended sizes. Status is always paired with an icon and a word, never colour alone.</p>
+          <div class="m-subhead">Core surfaces &amp; text</div>
+          <div class="m-swatches">
+            <div class="m-sw"><div class="sw-color" style="background:#FAF8F3"></div><div class="sw-meta"><b>Paper</b><code>#FAF8F3</code><small>App background</small></div></div>
+            <div class="m-sw"><div class="sw-color" style="background:#FFFFFF"></div><div class="sw-meta"><b>Surface</b><code>#FFFFFF</code><small>Cards, sheets, dialogs</small></div></div>
+            <div class="m-sw"><div class="sw-color" style="background:#F1EDE4"></div><div class="sw-meta"><b>Sand</b><code>#F1EDE4</code><small>Title bar, insets, wells</small></div></div>
+            <div class="m-sw"><div class="sw-color" style="background:#E4DFD3"></div><div class="sw-meta"><b>Line</b><code>#E4DFD3</code><small>Hairlines, dividers</small></div></div>
+            <div class="m-sw"><div class="sw-color" style="background:#1C2621"></div><div class="sw-meta"><b>Ink</b><code>#1C2621</code><small>Headings, primary text</small></div></div>
+            <div class="m-sw"><div class="sw-color" style="background:#3F4D46"></div><div class="sw-meta"><b>Ink 2</b><code>#3F4D46</code><small>Body, helper statements</small></div></div>
+            <div class="m-sw"><div class="sw-color" style="background:#5F6D66"></div><div class="sw-meta"><b>Ink 3</b><code>#5F6D66</code><small>Captions, metadata</small></div></div>
+            <div class="m-sw"><div class="sw-color" style="background:#CCC5B5"></div><div class="sw-meta"><b>Line strong</b><code>#CCC5B5</code><small>Inputs, secondary buttons</small></div></div>
+          </div>
+          <div class="m-subhead">Action</div>
+          <div class="m-swatches">
+            <div class="m-sw"><div class="sw-color" style="background:#235C43;color:#fff">Aa</div><div class="sw-meta"><b>Pine</b><code>#235C43</code><small>Primary action · 7.8:1 on white</small></div></div>
+            <div class="m-sw"><div class="sw-color" style="background:#17402F;color:#fff">Aa</div><div class="sw-meta"><b>Pine deep</b><code>#17402F</code><small>Hover / pressed / links</small></div></div>
+            <div class="m-sw"><div class="sw-color" style="background:#E6F0EA;color:#17402F">Aa</div><div class="sw-meta"><b>Pine soft</b><code>#E6F0EA</code><small>Active nav, calm callouts</small></div></div>
+            <div class="m-sw"><div class="sw-color" style="background:#F8F2E2;color:#235C43">Aa</div><div class="sw-meta"><b>Cream</b><code>#F8F2E2</code><small>Text &amp; button on pine</small></div></div>
+          </div>
+          <div class="m-subhead">Status — used only with an icon and a word</div>
+          <div class="m-swatches">
+            <div class="m-sw"><div class="sw-color" style="background:#E7F3EC;color:#1B6E45">Looks good</div><div class="sw-meta"><b>Clover</b><code>#1B6E45</code><small>on #E7F3EC · 5.5:1</small></div></div>
+            <div class="m-sw"><div class="sw-color" style="background:#FBF1E1;color:#8A5210">Has a note</div><div class="sw-meta"><b>Amber</b><code>#8A5210</code><small>on #FBF1E1 · 5.7:1</small></div></div>
+            <div class="m-sw"><div class="sw-color" style="background:#FBEAE7;color:#A23A32">Couldn't use</div><div class="sw-meta"><b>Brick</b><code>#A23A32</code><small>on #FBEAE7 · 5.6:1</small></div></div>
+            <div class="m-sw"><div class="sw-color" style="background:#EAF1F6;color:#39597A">Offline</div><div class="sw-meta"><b>Slate</b><code>#39597A</code><small>on #EAF1F6 · 6.4:1</small></div></div>
+            <div class="m-sw"><div class="sw-color" style="background:#FBEDE9;color:#AE442E">Recording</div><div class="sw-meta"><b>Terracotta</b><code>#AE442E</code><small>on #FBEDE9 · 5.0:1</small></div></div>
+            <div class="m-sw"><div class="sw-color" style="background:#ECE8DE;color:#5C6962">Agree &amp; continue</div><div class="sw-meta"><b>Disabled</b><code>#5C6962</code><small>on #ECE8DE · 4.7:1, still readable</small></div></div>
+          </div>
+        </div>
+
+        <!-- typography + shape -->
+        <div class="m-cols">
+          <div class="m-panel">
+            <h3>Typography</h3>
+            <p class="m-note">Windows-native system stack, no web fonts: <b>Segoe UI Variable Display / Text → Segoe UI → system-ui</b>. Crisp at every DPI, zero network requests.</p>
+            <div style="margin-top:10px">
+              <div class="m-type-row"><div class="ty-meta">Display · 30/35 · 700</div><div class="ty-spec" style="font:700 25px/30px var(--font-display);letter-spacing:-.03em;color:#153A2B">Play normally.</div></div>
+              <div class="m-type-row"><div class="ty-meta">Heading · 22/28 · 700</div><div class="ty-spec" style="font:700 20px/26px var(--font-display);letter-spacing:-.02em">Saved and ready to share.</div></div>
+              <div class="m-type-row"><div class="ty-meta">Title · 16/22 · 700</div><div class="ty-spec" style="font:700 15px/21px var(--font-display);letter-spacing:-.01em">Start a new world</div></div>
+              <div class="m-type-row"><div class="ty-meta">Body · 14/21 · 400</div><div class="ty-spec" style="font-size:13.5px;line-height:20px">The game opens in its own window. Play however you want.</div></div>
+              <div class="m-type-row"><div class="ty-meta">Small · 12.5/18 · 400</div><div class="ty-spec" style="font-size:12.5px;line-height:18px;color:var(--ink-2)">Used only in this app to greet you. A first name or nickname is fine.</div></div>
+              <div class="m-type-row"><div class="ty-meta">Label · 11/14 · 700 caps</div><div class="ty-spec" style="font:700 11px/14px var(--font);letter-spacing:.09em;text-transform:uppercase;color:var(--ink-3)">What gets sent</div></div>
+              <div class="m-type-row"><div class="ty-meta">Data · 12/16 · mono</div><div class="ty-spec" style="font:600 12.5px/16px var(--mono);letter-spacing:.03em">MC-7K4P-2QX9 · 318 MB</div></div>
+            </div>
+            <ul class="m-list">
+              <li><b>Weights:</b> 400 regular, 600 semibold (buttons, labels, row titles), 700 bold (headings, brand). No light weights below 14px.</li>
+              <li><b>Tracking:</b> headings −0.02 to −0.03em; body 0; uppercase labels +0.09em.</li>
+              <li><b>Numbers</b> use tabular figures in lists, uploads, and progress. Body copy never drops below 12.5px; minimum anywhere is 11.5px.</li>
+            </ul>
+          </div>
+          <div class="m-panel">
+            <h3>Space, shape, motion</h3>
+            <div class="m-kit-grid" style="margin-top:10px">
+              <div>
+                <div class="m-subhead" style="margin-top:0">Spacing &amp; window</div>
+                <ul class="m-list">
+                  <li><b>4px base:</b> 4 · 8 · 12 · 16 · 20 · 24 · 32 · 40.</li>
+                  <li><b>Window:</b> 900 × 600 default; minimum 820 × 560; resizable; content max 860.</li>
+                  <li><b>Margins:</b> 26px sides, 52px app bar, 34px native title bar.</li>
+                  <li><b>Touch/click targets:</b> 36px controls, 42px primary actions, 24px minimum for inline links.</li>
+                </ul>
+              </div>
+              <div>
+                <div class="m-subhead" style="margin-top:0">Motion</div>
+                <ul class="m-list">
+                  <li><b>140ms</b> ease-out for hover and press.</li>
+                  <li><b>200ms</b> fade + 6px rise between steps.</li>
+                  <li><b>2.4s</b> gentle recording-dot pulse; everything else is still.</li>
+                  <li><b>180ms linear</b> bar updates, driven by real bytes or steps.</li>
+                  <li>No bounce, no confetti, no shimmer. Reduced motion freezes pulses and spinners.</li>
+                </ul>
+              </div>
+            </div>
+            <div class="m-subhead">Corner radius</div>
+            <div class="m-shape-row">
+              <div class="m-shape"><i style="border-radius:8px"></i><span>8 · inputs, small buttons</span></div>
+              <div class="m-shape"><i style="border-radius:10px"></i><span>10 · buttons, insets</span></div>
+              <div class="m-shape"><i style="border-radius:14px"></i><span>14 · cards, window</span></div>
+              <div class="m-shape"><i style="border-radius:16px"></i><span>16 · dialogs, companion</span></div>
+              <div class="m-shape"><i style="border-radius:999px"></i><span>999 · pills, bars</span></div>
+            </div>
+            <div class="m-subhead">Elevation</div>
+            <div class="m-shape-row">
+              <div class="m-shape" style="width:104px"><i style="border-radius:12px;box-shadow:var(--sh-rest)"></i><span>Rest · hairline + 1px 5%</span></div>
+              <div class="m-shape" style="width:104px"><i style="border-radius:12px;box-shadow:var(--sh-lift)"></i><span>Lifted · menus, toast</span></div>
+              <div class="m-shape" style="width:104px"><i style="border-radius:12px;box-shadow:var(--sh-float)"></i><span>Floating · companion, dialog</span></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- icons + components -->
+        <div class="m-panel">
+          <h3>Icons &amp; illustration</h3>
+          <p class="m-note">Hand-drawn inline SVG on a 20px grid, 1.7px stroke, round caps and joins. Filled shapes only for status dots, the logo and the block-sprout illustration. No emoji, no game textures, no third-party art.</p>
+          <div class="m-icongrid">
+            <div class="m-icon"><svg class="ic"><use href="#i-check"/></svg><span>check</span></div>
+            <div class="m-icon"><svg class="ic"><use href="#i-alert"/></svg><span>alert</span></div>
+            <div class="m-icon"><svg class="ic"><use href="#i-info"/></svg><span>info</span></div>
+            <div class="m-icon"><svg class="ic"><use href="#i-upload"/></svg><span>upload</span></div>
+            <div class="m-icon"><svg class="ic"><use href="#i-export"/></svg><span>export</span></div>
+            <div class="m-icon"><svg class="ic"><use href="#i-cloud-off"/></svg><span>offline</span></div>
+            <div class="m-icon"><svg class="ic"><use href="#i-folder"/></svg><span>folder</span></div>
+            <div class="m-icon"><svg class="ic"><use href="#i-lock"/></svg><span>lock</span></div>
+            <div class="m-icon"><svg class="ic"><use href="#i-shield"/></svg><span>shield</span></div>
+            <div class="m-icon"><svg class="ic"><use href="#i-receipt"/></svg><span>receipt</span></div>
+            <div class="m-icon"><svg class="ic"><use href="#i-trash"/></svg><span>trash</span></div>
+            <div class="m-icon"><svg class="ic"><use href="#i-hide"/></svg><span>hide</span></div>
+            <div class="m-icon"><svg class="ic"><use href="#i-screen"/></svg><span>screen</span></div>
+            <div class="m-icon"><svg class="ic"><use href="#i-controls"/></svg><span>controls</span></div>
+            <div class="m-icon"><svg class="ic"><use href="#i-world"/></svg><span>world</span></div>
+            <div class="m-icon"><svg class="ic"><use href="#i-mic-off"/></svg><span>mic off</span></div>
+            <div class="m-icon"><svg class="ic"><use href="#i-retry"/></svg><span>retry</span></div>
+            <div class="m-icon"><svg class="ic"><use href="#i-external"/></svg><span>external</span></div>
+          </div>
+        </div>
+
+        <!-- component kit -->
+        <div class="m-panel">
+          <h3>Components &amp; states</h3>
+          <p class="m-note">The same pieces repeat on every screen, so nothing needs to be re-learned. Hover/active colours are listed in the README token table.</p>
+          <div class="m-cols" style="margin-top:12px">
+            <div>
+              <div class="m-kit-label">Buttons</div>
+              <div class="m-kit-row">
+                <span class="btn primary lg">Share this session</span>
+                <span class="btn primary">Upload session</span>
+                <span class="btn secondary">Export a copy</span>
+                <span class="btn ghost">Keep playing</span>
+                <span class="btn is-disabled">Agree &amp; continue</span>
+                <span class="btn sm secondary">Open folder</span>
+                <span class="btn sm ghost">Review</span>
+                <span class="btn sm quiet-danger">Delete</span>
+                <span class="btn danger">Delete from this PC</span>
+              </div>
+              <div class="m-kit-label">Status chips</div>
+              <div class="m-kit-row">
+                <span class="chip neutral">On this PC</span>
+                <span class="chip ok"><svg class="ic"><use href="#i-check"/></svg>Shared</span>
+                <span class="chip warn"><svg class="ic"><use href="#i-info"/></svg>Has a note</span>
+                <span class="chip err"><svg class="ic"><use href="#i-x"/></svg>Couldn't use</span>
+                <span class="chip info"><svg class="ic"><use href="#i-cloud-off"/></svg>Offline</span>
+                <span class="chip rec"><i class="recdot" style="width:7px;height:7px"></i>Recording</span>
+              </div>
+              <div class="m-kit-label">Fields &amp; choice</div>
+              <div class="m-kit-row" style="gap:12px">
+                <span class="input ph" style="width:150px">Display name</span>
+                <span class="input focused" style="width:150px">Mira</span>
+                <span style="display:inline-flex;gap:8px;align-items:center;font-size:12.5px;color:var(--ink-2)"><i class="cbx on"><svg class="ic"><use href="#i-check"/></svg></i>Agreed</span>
+                <span style="display:inline-flex;gap:8px;align-items:center;font-size:12.5px;color:var(--ink-2)"><i class="cbx"></i>Not yet</span>
+              </div>
+            </div>
+            <div>
+              <div class="m-kit-label">Activity — real progress only</div>
+              <div class="m-kit-row" style="gap:14px">
+                <span style="display:inline-flex;align-items:center;gap:8px;font-size:12.5px;color:var(--rec);font-weight:600"><i class="recdot"></i>Recording</span>
+                <span class="spin" aria-hidden="true"></span>
+                <span class="btn sm is-disabled">Saving…</span>
+              </div>
+              <div style="margin-top:12px">
+                <div class="bar"><i style="width:64%"></i></div>
+                <div class="upload-caption"><span>Checking your recording</span><span class="pct-head">64%</span></div>
+              </div>
+              <div style="margin-top:12px">
+                <div class="bar ok"><i style="width:100%"></i></div>
+              </div>
+              <div class="m-kit-label">Focus &amp; contrast</div>
+              <ul class="m-list">
+                <li><b>Focus ring:</b> 2px paper gap + 2px #2E6B50 ring; never removed.</li>
+                <li><b>Disabled:</b> readable ink on sand (#5C6962 on #ECE8DE), never faint green.</li>
+                <li><b>Status:</b> icon + word + colour, so it survives greyscale and colour-blindness.</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ====================== 02 WELCOME & CONSENT ====================== -->
+    <section class="m-sec" id="welcome">
+      <div class="m-sec-head">
+        <div class="m-sec-kicker"><i></i>02 · Welcome &amp; consent</div>
+        <h2>One screen to start. Nothing hidden behind “more”.</h2>
+        <p>The first run explains what is recorded, what is never recorded, and where everything goes before asking for anything. Consent is an explicit, unticked box; the display name is the only field.</p>
+      </div>
+
+      <figure class="m-item" id="a1" style="margin-left:0;margin-right:0">
+        <figcaption class="m-cap"><span class="m-cap-id">A1</span><span class="m-cap-title">Welcome &amp; consent</span><span class="m-cap-tag">First run · empty · initial focus in the name field</span></figcaption>
+        <div class="m-frame-wrap">
+          <div class="win" aria-label="Welcome and consent, empty state">
+            <div class="tb"><svg class="logo"><use href="#i-logo"/></svg><span class="tb-title">Ferncove Recorder</span><span class="tb-btns"><span class="tb-btn"><svg viewBox="0 0 10 10"><path d="M1.5 5h7"/></svg></span><span class="tb-btn"><svg viewBox="0 0 10 10"><rect x="1.8" y="1.8" width="6.4" height="6.4" rx=".8"/></svg></span><span class="tb-btn"><svg viewBox="0 0 10 10"><path d="M2 2l6 6M8 2L2 8"/></svg></span></span></div>
+            <div class="wel">
+              <div class="wel-left">
+                <div class="wel-brand"><svg class="logo"><use href="#i-logo"/></svg> Ferncove Recorder</div>
+                <h1>Play normally.<br>Help a small AI learn.</h1>
+                <p class="lead">Ferncove Recorder saves recordings of your game sessions so a small AI can learn to play like a person. Sharing is always your choice.</p>
+                <div class="wel-facts">
+                  <div class="wel-fact"><span class="fico"><svg class="ic"><use href="#i-screen"/></svg></span><div><b>What's recorded</b><span>How you move, look, and play, plus a coarse view of nearby blocks. Not screenshots or video.</span></div></div>
+                  <div class="wel-fact"><span class="fico"><svg class="ic"><use href="#i-mic-off"/></svg></span><div><b>What's never recorded</b><span>Your screen, microphone, camera, chat messages, or anything outside the game.</span></div></div>
+                  <div class="wel-fact"><span class="fico"><svg class="ic"><use href="#i-shield"/></svg></span><div><b>Where it goes</b><span>Saved on this PC first. Uploaded only if you choose.</span></div></div>
+                </div>
+                <!-- original decorative meadow, drawn here as simple blocks -->
+                <svg class="wel-art" viewBox="0 0 200 110" aria-hidden="true">
+                  <rect x="132" y="12" width="24" height="24" rx="5" fill="#F1DDB2"/>
+                  <path d="M0 78h40V64h34V52h32v12h26V54h36v14h32v10z" fill="#CFE3D6"/>
+                  <path d="M0 92h58V80h36V70h34v10h30V68h42v12z" fill="#B5D5C2"/>
+                  <rect x="0" y="88" width="200" height="22" fill="#9BC7AE"/>
+                  <rect x="116" y="52" width="10" height="34" fill="#7FA98F"/>
+                  <rect x="96" y="34" width="50" height="14" rx="4" fill="#6FA98C"/>
+                  <rect x="90" y="46" width="62" height="16" rx="4" fill="#5E9C7F"/>
+                  <rect x="76" y="86" width="16" height="10" rx="2" fill="#EAF3EE"/>
+                </svg>
+              </div>
+              <div class="wel-right">
+                <h2>Set up in one step</h2>
+                <span class="label">What should we call you?</span>
+                <div class="input ph focused">Display name</div>
+                <p class="help">Used only in this app to greet you. A first name or nickname is fine.</p>
+                <div class="consent"><i class="cbx"></i><span>I understand what's recorded, and I agree to the <span class="link">plain-language agreement</span>.</span></div>
+                <span class="btn primary lg block is-disabled">Agree &amp; continue</span>
+                <p class="tiny wel-foot">No account, password, or email. You can change your mind anytime.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </figure>
+
+      <figure class="m-item" id="a2" style="margin-left:0;margin-right:0">
+        <figcaption class="m-cap"><span class="m-cap-id">A2</span><span class="m-cap-title">Welcome &amp; consent</span><span class="m-cap-tag">First run · ready to continue · focus ring on the enabled button</span></figcaption>
+        <div class="m-frame-wrap">
+          <div class="win" aria-label="Welcome and consent, filled state">
+            <div class="tb"><svg class="logo"><use href="#i-logo"/></svg><span class="tb-title">Ferncove Recorder</span><span class="tb-btns"><span class="tb-btn"><svg viewBox="0 0 10 10"><path d="M1.5 5h7"/></svg></span><span class="tb-btn"><svg viewBox="0 0 10 10"><rect x="1.8" y="1.8" width="6.4" height="6.4" rx=".8"/></svg></span><span class="tb-btn"><svg viewBox="0 0 10 10"><path d="M2 2l6 6M8 2L2 8"/></svg></span></span></div>
+            <div class="wel">
+              <div class="wel-left">
+                <div class="wel-brand"><svg class="logo"><use href="#i-logo"/></svg> Ferncove Recorder</div>
+                <h1>Play normally.<br>Help a small AI learn.</h1>
+                <p class="lead">Ferncove Recorder saves recordings of your game sessions so a small AI can learn to play like a person. Sharing is always your choice.</p>
+                <div class="wel-facts">
+                  <div class="wel-fact"><span class="fico"><svg class="ic"><use href="#i-screen"/></svg></span><div><b>What's recorded</b><span>How you move, look, and play, plus a coarse view of nearby blocks. Not screenshots or video.</span></div></div>
+                  <div class="wel-fact"><span class="fico"><svg class="ic"><use href="#i-mic-off"/></svg></span><div><b>What's never recorded</b><span>Your screen, microphone, camera, chat messages, or anything outside the game.</span></div></div>
+                  <div class="wel-fact"><span class="fico"><svg class="ic"><use href="#i-shield"/></svg></span><div><b>Where it goes</b><span>Saved on this PC first. Uploaded only if you choose.</span></div></div>
+                </div>
+                <svg class="wel-art" viewBox="0 0 200 110" aria-hidden="true">
+                  <rect x="132" y="12" width="24" height="24" rx="5" fill="#F1DDB2"/>
+                  <path d="M0 78h40V64h34V52h32v12h26V54h36v14h32v10z" fill="#CFE3D6"/>
+                  <path d="M0 92h58V80h36V70h34v10h30V68h42v12z" fill="#B5D5C2"/>
+                  <rect x="0" y="88" width="200" height="22" fill="#9BC7AE"/>
+                  <rect x="116" y="52" width="10" height="34" fill="#7FA98F"/>
+                  <rect x="96" y="34" width="50" height="14" rx="4" fill="#6FA98C"/>
+                  <rect x="90" y="46" width="62" height="16" rx="4" fill="#5E9C7F"/>
+                  <rect x="76" y="86" width="16" height="10" rx="2" fill="#EAF3EE"/>
+                </svg>
+              </div>
+              <div class="wel-right">
+                <h2>Set up in one step</h2>
+                <span class="label">What should we call you?</span>
+                <div class="input">Mira</div>
+                <p class="help">Used only in this app to greet you. A first name or nickname is fine.</p>
+                <div class="consent"><i class="cbx on"><svg class="ic"><use href="#i-check"/></svg></i><span>I understand what's recorded, and I agree to the <span class="link">plain-language agreement</span>.</span></div>
+                <span class="btn primary lg block focus-ring">Agree &amp; continue</span>
+                <p class="tiny wel-foot">No account, password, or email. You can change your mind anytime.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </figure>
+
+      <div class="m-specimens" id="a3">
+        <div class="m-spec">
+          <div class="m-spec-cap"><b>A3</b> · Plain-language agreement · dialog opened from the consent line (pre-filled values stay underneath)</div>
+          <div class="dialog" role="group" aria-label="Plain-language agreement dialog">
+            <div class="dialog-head">
+              <div class="dh"><h3>The plain-language agreement</h3><div class="dsub">Version 1.0 · December 2026 · No lawyers were involved.</div></div>
+              <span class="xclose"><svg class="ic"><use href="#i-x"/></svg></span>
+            </div>
+            <div class="dialog-body">
+              <div class="agree-sec"><span class="num">1</span><div><b>What this app is</b><span>Ferncove Recorder is a small desktop app from the Ferncove project. It records your play sessions in Luanti (with the Mineclonia game) so a small AI can learn to play.</span></div></div>
+              <div class="agree-sec"><span class="num">2</span><div><b>What gets recorded</b><span>How you move, look, and use controls; a coarse, low-resolution view of nearby blocks and creatures (not screenshots or video); and basic details about the session and world. Recording starts when you start a world and stops when you click Stop &amp; Save.</span></div></div>
+              <div class="agree-sec"><span class="num">3</span><div><b>What never gets recorded</b><span>Your screen, microphone, camera, chat messages, other apps, or anything you type outside the game. There are no accounts, passwords, or email addresses.</span></div></div>
+              <div class="agree-sec"><span class="num">4</span><div><b>Where it's kept</b><span>On this PC. A session only reaches the Ferncove project when you choose Share and click Upload session, or export a bundle and give it to the project yourself.</span></div></div>
+              <div class="agree-sec"><span class="num">5</span><div><b>Your choices</b><span>You can export a bundle, delete any session, or stop using the app at any time. A file you give away is out of the app's hands. After an upload, you get a receipt code you can use to ask for it to be removed.</span></div></div>
+              <div class="agree-sec"><span class="num">6</span><div><b>What shared sessions are used for</b><span>They may be used to train and study AI models that play games. They are not sold.</span></div></div>
+              <div class="agree-sec"><span class="num">7</span><div><b>Under 16?</b><span>Ask a parent or guardian before sharing a session.</span></div></div>
+              <div class="agree-foot">That's the whole agreement. It describes what the app actually does, in the order you'll meet it.</div>
+              <div class="dialog-actions"><span class="tiny">Esc closes</span><span class="btn secondary">Close</span></div>
+            </div>
+          </div>
+        </div>
+        <div class="m-panel" style="width:318px">
+          <h3>Welcome rules</h3>
+          <ul class="m-list">
+            <li><b>Agree &amp; continue</b> enables only when the trimmed display name is non-empty <em>and</em> the consent box is checked.</li>
+            <li><b>Never pre-checked.</b> Stored locally with the agreement version and date.</li>
+            <li><b>Space</b> toggles the checkbox. <b>Enter</b> on the agreement link opens the dialog without toggling consent; closing returns focus to the link.</li>
+            <li><b>Initial focus</b> lands in the name field so a keyboard user can type immediately.</li>
+            <li><b>No Skip button.</b> Closing the window simply exits; no partial setup is saved.</li>
+            <li><b>Disabled is still readable</b> (ink on sand) instead of a faint green button.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- ====================== 03 HOME ====================== -->
+    <section class="m-sec" id="home">
+      <div class="m-sec-head">
+        <div class="m-sec-kicker"><i></i>03 · Home</div>
+        <h2>One obvious way to start. Everything else stays quiet.</h2>
+        <p>Home never shows goals, streaks, or a to-do list. On a fresh install it is a single invitation to play. Once sessions exist, the world you already started sits beside a smaller “new world” card, and recent contributions read like a simple inbox.</p>
+      </div>
+
+      <figure class="m-item" id="b1" style="margin-left:0;margin-right:0">
+        <figcaption class="m-cap"><span class="m-cap-id">B1</span><span class="m-cap-title">Home</span><span class="m-cap-tag">First time · empty · no sessions yet</span></figcaption>
+        <div class="m-frame-wrap">
+          <div class="win" aria-label="Home, empty state">
+            <div class="tb"><svg class="logo"><use href="#i-logo"/></svg><span class="tb-title">Ferncove Recorder</span><span class="tb-btns"><span class="tb-btn"><svg viewBox="0 0 10 10"><path d="M1.5 5h7"/></svg></span><span class="tb-btn"><svg viewBox="0 0 10 10"><rect x="1.8" y="1.8" width="6.4" height="6.4" rx=".8"/></svg></span><span class="tb-btn"><svg viewBox="0 0 10 10"><path d="M2 2l6 6M8 2L2 8"/></svg></span></span></div>
+            <div class="appbar">
+              <div class="brand"><svg class="logo"><use href="#i-logo"/></svg> Ferncove Recorder</div>
+              <div class="nav"><span class="nav-item on">Home</span><span class="nav-item">Contributions</span><span class="nav-item">Settings</span></div>
+              <span class="spacer"></span>
+              <div class="user"><span class="avatar">M</span>Mira</div>
+            </div>
+            <div class="body">
+              <div class="greet"><p class="small muted" style="font-weight:600">Welcome, Mira</p><h1 class="h1">Ready to play?</h1></div>
+              <div class="hero" style="margin-top:12px">
+                <div class="hero-copy">
+                  <h2>Start a new world</h2>
+                  <p>The game opens in its own window. Play however you want — explore, build, wander. When you're done, click Stop &amp; Save in the Ferncove Recorder window.</p>
+                  <span class="btn light lg"><svg class="ic"><use href="#i-play"/></svg>Play a new world</span>
+                </div>
+                <svg class="hero-art" viewBox="0 0 240 170" aria-hidden="true"><use href="#art-grow"/></svg>
+              </div>
+              <div class="sec-row"><h3 class="h3">Recent contributions</h3></div>
+              <div class="emptybox">
+                <span class="eic"><svg class="ic"><use href="#i-tray"/></svg></span>
+                <div class="et">No sessions yet</div>
+                <div class="es">When you finish playing, your session shows up here. You can choose to share it then.</div>
+              </div>
+              <div class="trustline"><svg class="ic"><use href="#i-lock"/></svg>Saved on this PC first. Nothing is shared unless you choose.</div>
+            </div>
+          </div>
+        </div>
+      </figure>
+
+      <figure class="m-item" id="b2" style="margin-left:0;margin-right:0">
+        <figcaption class="m-cap"><span class="m-cap-id">B2</span><span class="m-cap-title">Home</span><span class="m-cap-tag">Returning · offline · saved world + recent contributions</span></figcaption>
+        <div class="m-frame-wrap">
+          <div class="win" aria-label="Home, returning with offline banner">
+            <div class="tb"><svg class="logo"><use href="#i-logo"/></svg><span class="tb-title">Ferncove Recorder</span><span class="tb-btns"><span class="tb-btn"><svg viewBox="0 0 10 10"><path d="M1.5 5h7"/></svg></span><span class="tb-btn"><svg viewBox="0 0 10 10"><rect x="1.8" y="1.8" width="6.4" height="6.4" rx=".8"/></svg></span><span class="tb-btn"><svg viewBox="0 0 10 10"><path d="M2 2l6 6M8 2L2 8"/></svg></span></span></div>
+            <div class="appbar">
+              <div class="brand"><svg class="logo"><use href="#i-logo"/></svg> Ferncove Recorder</div>
+              <div class="nav"><span class="nav-item on">Home</span><span class="nav-item">Contributions</span><span class="nav-item">Settings</span></div>
+              <span class="spacer"></span>
+              <div class="user"><span class="avatar">M</span>Mira</div>
+            </div>
+            <div class="body">
+              <div class="banner info"><svg class="ic"><use href="#i-cloud-off"/></svg><span>You're offline. You can still play and save sessions. Sharing will wait until you're back online.</span></div>
+              <div style="display:flex;align-items:baseline;gap:10px;margin-top:10px"><h1 class="h1">Ready to play?</h1><p class="small muted" style="font-weight:600">Welcome back, Mira</p></div>
+              <div class="duo" style="margin-top:10px">
+                <div class="card cont">
+                  <div class="duo-top">
+                    <svg class="thumb" viewBox="0 0 56 56" aria-hidden="true"><use href="#art-thumb"/></svg>
+                    <div><h3>Continue your world</h3><div class="dm">Wren's Meadow · Last played yesterday</div></div>
+                  </div>
+                  <span class="btn primary"><svg class="ic"><use href="#i-right"/></svg>Continue playing</span>
+                </div>
+                <div class="card">
+                  <div class="duo-top">
+                    <span class="fico" style="width:44px;height:44px;border-radius:12px;background:var(--sand);border-color:var(--line);color:var(--ink-2)"><svg class="ic"><use href="#i-plus"/></svg></span>
+                    <div><h3>Start a new world</h3><div class="dm">A fresh world. Wren's Meadow stays as it is.</div></div>
+                  </div>
+                  <span class="btn secondary">New world</span>
+                </div>
+              </div>
+              <div class="sec-row"><h3 class="h3">Recent contributions</h3><span class="sec-link">See all</span></div>
+              <div class="list">
+                <div class="lrow">
+                  <div class="lmain"><div class="lt">Today, 4:12 PM</div><div class="lm">Wren's Meadow · 22 min · 318 MB</div></div>
+                  <span class="chip neutral">On this PC</span>
+                  <div class="lacts"><span class="btn sm secondary">Share</span></div>
+                </div>
+                <div class="lrow">
+                  <div class="lmain"><div class="lt">Yesterday, 8:05 PM</div><div class="lm">Wren's Meadow · 41 min · 640 MB</div></div>
+                  <span class="chip ok"><svg class="ic"><use href="#i-check"/></svg>Shared</span>
+                  <div class="lacts"><span class="btn sm ghost">Receipt</span></div>
+                </div>
+                <div class="lrow">
+                  <div class="lmain"><div class="lt">Sat, Dec 12</div><div class="lm">Wren's Meadow · 6 min · 84 MB</div></div>
+                  <span class="chip warn"><svg class="ic"><use href="#i-info"/></svg>Has a note</span>
+                  <div class="lacts"><span class="btn sm secondary">Review</span></div>
+                </div>
+              </div>
+              <div class="trustline"><svg class="ic"><use href="#i-lock"/></svg>Saved on this PC first. Nothing is shared unless you choose.</div>
+            </div>
+          </div>
+        </div>
+      </figure>
+
+      <div class="m-specimens" id="b-banners">
+        <div class="m-spec">
+          <div class="m-spec-cap"><b>Banners</b> · one pattern for offline, warnings, and errors · icon + plain sentence, never a colour alone</div>
+          <div class="m-panel banner-demo" style="padding:14px 16px">
+            <div class="tiny" style="font-weight:700;margin-bottom:4px">Offline (calm, informational)</div>
+            <div class="banner info" style="margin-bottom:10px"><svg class="ic"><use href="#i-cloud-off"/></svg><span>You're offline. You can still play and save sessions. Sharing will wait until you're back online.</span></div>
+            <div class="tiny" style="font-weight:700;margin-bottom:4px">Warning (a note, not a failure)</div>
+            <div class="banner warn" style="margin-bottom:10px"><svg class="ic"><use href="#i-alert"/></svg><span>A few seconds of game views were skipped when the game paused. The rest of the session is complete.</span></div>
+            <div class="tiny" style="font-weight:700;margin-bottom:4px">Error (reassures first, then offers one way forward)</div>
+            <div class="banner err"><svg class="ic"><use href="#i-x"/></svg><span>We couldn't open the game. Your saved world and sessions are safe.</span><span class="spacer"></span><span class="link" style="white-space:nowrap">Try again</span></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ====================== 04 YOUR SESSIONS ====================== -->
+    <section class="m-sec" id="sessions">
+      <div class="m-sec-head">
+        <div class="m-sec-kicker"><i></i>04 · Your sessions (Contributions)</div>
+        <h2>Everything you've recorded, in one plain list.</h2>
+        <p>This is the local library and the single place where sessions are shared, exported, checked again, or deleted. Filters are simple labels, not search or analytics. Delete is always visible, never buried, and never the default focus.</p>
+      </div>
+
+      <figure class="m-item" id="b3" style="margin-left:0;margin-right:0">
+        <figcaption class="m-cap"><span class="m-cap-id">B3</span><span class="m-cap-title">Contributions</span><span class="m-cap-tag">All sessions · mixed states: on this PC, shared, has a note, couldn't use</span></figcaption>
+        <div class="m-frame-wrap">
+          <div class="win" aria-label="Your sessions list">
+            <div class="tb"><svg class="logo"><use href="#i-logo"/></svg><span class="tb-title">Ferncove Recorder</span><span class="tb-btns"><span class="tb-btn"><svg viewBox="0 0 10 10"><path d="M1.5 5h7"/></svg></span><span class="tb-btn"><svg viewBox="0 0 10 10"><rect x="1.8" y="1.8" width="6.4" height="6.4" rx=".8"/></svg></span><span class="tb-btn"><svg viewBox="0 0 10 10"><path d="M2 2l6 6M8 2L2 8"/></svg></span></span></div>
+            <div class="appbar">
+              <div class="brand"><svg class="logo"><use href="#i-logo"/></svg> Ferncove Recorder</div>
+              <div class="nav"><span class="nav-item">Home</span><span class="nav-item on">Contributions</span><span class="nav-item">Settings</span></div>
+              <span class="spacer"></span>
+              <div class="user"><span class="avatar">M</span>Mira</div>
+            </div>
+            <div class="body" style="padding-top:14px">
+              <div class="pagetop">
+                <div class="pinfo"><h1 class="h1">Your sessions</h1><p class="lead">Everything you've recorded, kept on this PC until you delete it.</p></div>
+              </div>
+              <div class="filters" style="margin-top:11px">
+                <span class="on">All <em>5</em></span><span>On this PC <em>1</em></span><span>Shared <em>2</em></span><span>Has a note <em>1</em></span><span>Couldn't use <em>1</em></span>
+              </div>
+              <div class="list" style="margin-top:11px">
+                <div class="srow">
+                  <div class="lmain"><div class="lt">Today, 4:12 PM</div><div class="lm">Wren's Meadow · 22 min · 318 MB</div></div>
+                  <span class="chip neutral">On this PC</span>
+                  <div class="lacts"><span class="btn sm secondary">Share</span><span class="btn sm ghost">Export</span><span class="btn sm quiet-danger">Delete</span></div>
+                </div>
+                <div class="srow">
+                  <div class="lmain"><div class="lt">Today, 2:30 PM</div><div class="lm">Wren's Meadow · 15 min · 210 MB</div></div>
+                  <span class="chip ok"><svg class="ic"><use href="#i-check"/></svg>Shared</span>
+                  <div class="lacts"><span class="btn sm ghost"><svg class="ic"><use href="#i-receipt"/></svg>Receipt</span><span class="btn sm ghost">Export</span><span class="btn sm quiet-danger">Delete</span></div>
+                </div>
+                <div class="srow">
+                  <div class="lmain"><div class="lt">Yesterday, 8:05 PM</div><div class="lm">Wren's Meadow · 41 min · 640 MB</div></div>
+                  <span class="chip ok"><svg class="ic"><use href="#i-check"/></svg>Shared</span>
+                  <div class="lacts"><span class="btn sm ghost"><svg class="ic"><use href="#i-receipt"/></svg>Receipt</span><span class="btn sm ghost">Export</span><span class="btn sm quiet-danger">Delete</span></div>
+                </div>
+                <div class="srow">
+                  <div class="lmain"><div class="lt">Sat, Dec 12</div><div class="lm">Wren's Meadow · 6 min · 84 MB</div></div>
+                  <span class="chip warn"><svg class="ic"><use href="#i-info"/></svg>Has a note</span>
+                  <div class="lacts"><span class="btn sm secondary">Review</span><span class="btn sm ghost">Export</span><span class="btn sm quiet-danger">Delete</span></div>
+                </div>
+                <div class="srow">
+                  <div class="lmain"><div class="lt">Fri, Dec 11</div><div class="lm">Wren's Meadow · 2 min · 31 MB</div></div>
+                  <span class="chip err"><svg class="ic"><use href="#i-x"/></svg>Couldn't use</span>
+                  <div class="lacts"><span class="btn sm ghost">Check again</span><span class="btn sm quiet-danger">Delete</span></div>
+                </div>
+              </div>
+              <div class="listfoot">
+                <span>5 sessions · 1.4 GB on this PC</span>
+                <span class="spacer"></span>
+                <span class="tiny">Deleting frees space here. Shared copies stay until removed with a receipt.</span>
+                <span class="btn sm secondary"><svg class="ic"><use href="#i-folder"/></svg>Open sessions folder</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </figure>
+
+      <div class="m-specimens" id="b4">
+        <div class="m-spec">
+          <div class="m-spec-cap"><b>B4</b> · Delete confirmation · <b>Keep it</b> is the initial focus; Esc keeps the session</div>
+          <div class="m-spec-row">
+            <div class="dialog narrow" role="group" aria-label="Delete a local-only session">
+              <div class="dialog-head">
+                <div class="dh"><h3>Delete this session?</h3><div class="dsub">Not shared · stored only on this PC</div></div>
+                <span class="xclose"><svg class="ic"><use href="#i-x"/></svg></span>
+              </div>
+              <div class="dialog-body">
+                <p>This removes <b style="color:var(--ink)">“Today, 4:12 PM”</b> from this PC. It hasn't been shared, so it can't be recovered.</p>
+                <div class="dialog-actions"><span class="tiny">Esc keeps it</span><span class="btn secondary focus-ring">Keep it</span><span class="btn danger">Delete from this PC</span></div>
+              </div>
+            </div>
+            <div class="dialog narrow" role="group" aria-label="Delete a shared session">
+              <div class="dialog-head">
+                <div class="dh"><h3>Delete this session?</h3><div class="dsub">Shared · receipt MC-7K4P-2QX9</div></div>
+                <span class="xclose"><svg class="ic"><use href="#i-x"/></svg></span>
+              </div>
+              <div class="dialog-body">
+                <p>This removes <b style="color:var(--ink)">“Today, 2:30 PM”</b> from this PC. The copy you shared stays in the Ferncove project.</p>
+                <div class="dialog-inset"><svg class="ic"><use href="#i-receipt"/></svg><span>To remove the shared copy too, use receipt <b class="mono">MC-7K4P-2QX9</b> under <b>Settings → Remove a shared session</b>.</span></div>
+                <div class="dialog-actions"><span class="tiny">Esc keeps it</span><span class="btn secondary focus-ring">Keep it</span><span class="btn danger">Delete from this PC</span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ====================== 05 RECORDING COMPANION ====================== -->
+    <section class="m-sec" id="companion">
+      <div class="m-sec-head">
+        <div class="m-sec-kicker"><i></i>05 · Recording companion</div>
+        <h2>The app gets small while you play.</h2>
+        <p>The game runs in its own normal Luanti window. Ferncove Recorder turns into a compact always-on-top companion that repeats one status (“Recording”), one reassurance (“Saved on this PC as you play.”), and two buttons: Stop &amp; Save, and Hide. No timer, no goals, no overlay on the game.</p>
+      </div>
+
+      <figure class="m-item" id="c1" style="margin-left:0;margin-right:0">
+        <figcaption class="m-cap"><span class="m-cap-id">C1</span><span class="m-cap-title">Recording companion</span><span class="m-cap-tag">While playing · game is a separate window · companion floats above it</span></figcaption>
+        <div class="m-frame-wrap">
+          <div class="win desk" aria-label="Desktop with the Luanti game window and the Ferncove Recorder companion">
+            <div class="gamewin" aria-hidden="true">
+              <div class="tb" style="background:#F1EDE4"><svg class="logo" style="width:15px;height:15px;border-radius:4px;background:#6E8C7B;padding:2px"><use href="#i-world"/></svg><span class="tb-title">Luanti — Wren's Meadow</span><span class="tb-btns"><span class="tb-btn"><svg viewBox="0 0 10 10"><path d="M1.5 5h7"/></svg></span><span class="tb-btn"><svg viewBox="0 0 10 10"><rect x="1.8" y="1.8" width="6.4" height="6.4" rx=".8"/></svg></span><span class="tb-btn"><svg viewBox="0 0 10 10"><path d="M2 2l6 6M8 2L2 8"/></svg></span></span></div>
+              <svg class="gameart" viewBox="0 0 610 518" preserveAspectRatio="xMidYMid slice">
+                <defs>
+                  <linearGradient id="g-sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#BEDFEA"/><stop offset=".62" stop-color="#DCEFE9"/><stop offset="1" stop-color="#E9F3E4"/></linearGradient>
+                  <linearGradient id="g-shade" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#16261F" stop-opacity="0"/><stop offset="1" stop-color="#16261F" stop-opacity=".34"/></linearGradient>
+                </defs>
+                <rect width="610" height="518" fill="url(#g-sky)"/>
+                <rect x="474" y="46" width="44" height="44" rx="7" fill="#F7E3B1"/>
+                <rect x="486" y="34" width="20" height="8" rx="3" fill="#F7E3B1" opacity=".7"/>
+                <g fill="#FFFFFF" opacity=".85">
+                  <rect x="66" y="70" width="98" height="18" rx="8"/><rect x="92" y="54" width="54" height="18" rx="8"/><rect x="146" y="76" width="42" height="14" rx="7"/>
+                  <rect x="286" y="108" width="78" height="16" rx="8"/><rect x="312" y="94" width="44" height="16" rx="8"/>
+                </g>
+                <path d="M0 292V254h58v-18h82v18h60v-30h62v20h78v18h62v-22h62v16h84v14h62v22z" fill="#BCE0CF"/>
+                <path d="M0 314v-22h80v-14h92v16h80v-12h108v18h90v-12h90v14h70v24z" fill="#9BCDB2"/>
+                <rect x="0" y="306" width="610" height="212" fill="#7FB595"/>
+                <rect x="0" y="306" width="610" height="14" fill="#94C6A7"/>
+                <g opacity=".55">
+                  <rect x="0" y="320" width="92" height="26" fill="#8DC3A3"/><rect x="182" y="320" width="120" height="20" fill="#8DC3A3"/><rect x="430" y="320" width="86" height="24" fill="#8DC3A3"/>
+                  <rect x="250" y="356" width="64" height="18" fill="#74AA8B"/><rect x="72" y="388" width="104" height="20" fill="#74AA8B"/><rect x="512" y="352" width="80" height="18" fill="#8DC3A3"/>
+                </g>
+                <path d="M372 346h76v14h38v26h-38v14h-76v-14h-18v-26h18z" fill="#8FC8D9"/>
+                <rect x="382" y="350" width="58" height="9" rx="2" fill="#B9E1EB"/>
+                <rect x="394" y="388" width="34" height="6" rx="2" fill="#B9E1EB" opacity=".7"/>
+                <rect x="192" y="240" width="22" height="98" fill="#8A6A4A"/><rect x="192" y="240" width="8" height="98" fill="#775A3E"/>
+                <rect x="156" y="176" width="96" height="30" rx="5" fill="#5CA381"/><rect x="140" y="200" width="126" height="44" rx="5" fill="#4F9676"/><rect x="164" y="236" width="80" height="20" rx="4" fill="#5CA381"/>
+                <rect x="168" y="186" width="30" height="12" rx="3" fill="#77B997"/><rect x="208" y="208" width="38" height="12" rx="3" fill="#77B997"/>
+                <rect x="532" y="286" width="16" height="56" fill="#8A6A4A"/><rect x="510" y="244" width="62" height="22" rx="4" fill="#5CA381"/><rect x="500" y="262" width="82" height="28" rx="4" fill="#4F9676"/><rect x="516" y="250" width="24" height="9" rx="3" fill="#77B997"/>
+                <g>
+                  <rect x="92" y="356" width="6" height="10" rx="2" fill="#4F8E70"/><rect x="120" y="372" width="6" height="10" rx="2" fill="#4F8E70"/><rect x="318" y="398" width="6" height="10" rx="2" fill="#4F8E70"/><rect x="468" y="378" width="6" height="10" rx="2" fill="#4F8E70"/>
+                  <rect x="242" y="420" width="8" height="8" rx="2" fill="#F5E2B0"/><rect x="250" y="424" width="6" height="6" rx="2" fill="#F5E2B0"/><rect x="560" y="402" width="8" height="8" rx="2" fill="#F3D6D1"/><rect x="344" y="340" width="8" height="8" rx="2" fill="#F5E2B0"/>
+                </g>
+                <g>
+                  <rect x="0" y="452" width="70" height="34" fill="#93A097"/><rect x="70" y="470" width="64" height="48" fill="#89968E"/><rect x="134" y="452" width="58" height="40" fill="#A08A6E"/><rect x="192" y="478" width="76" height="40" fill="#8E9B93"/>
+                  <rect x="268" y="458" width="56" height="34" fill="#93A097"/><rect x="324" y="474" width="82" height="44" fill="#87958C"/><rect x="406" y="452" width="60" height="38" fill="#A08A6E"/><rect x="466" y="476" width="70" height="42" fill="#8E9B93"/><rect x="536" y="460" width="74" height="58" fill="#93A097"/>
+                  <rect x="16" y="464" width="30" height="10" rx="2" fill="#A5B0A8" opacity=".55"/><rect x="206" y="490" width="36" height="10" rx="2" fill="#A5B0A8" opacity=".5"/><rect x="482" y="488" width="34" height="10" rx="2" fill="#A5B0A8" opacity=".5"/><rect x="552" y="474" width="36" height="10" rx="2" fill="#A5B0A8" opacity=".5"/><rect x="336" y="486" width="34" height="10" rx="2" fill="#A5B0A8" opacity=".45"/><rect x="148" y="464" width="28" height="10" rx="2" fill="#B39B7C" opacity=".55"/>
+                </g>
+                <rect x="0" y="430" width="610" height="88" fill="url(#g-shade)"/>
+                <g transform="translate(136,462)">
+                  <g fill="#172A22" fill-opacity=".5" stroke="#FFFFFF" stroke-opacity=".16">
+                    <rect width="34" height="34" rx="6"/><rect x="38" width="34" height="34" rx="6"/><rect x="76" width="34" height="34" rx="6"/><rect x="114" width="34" height="34" rx="6"/><rect x="152" width="34" height="34" rx="6"/><rect x="190" width="34" height="34" rx="6"/><rect x="228" width="34" height="34" rx="6"/><rect x="266" width="34" height="34" rx="6"/><rect x="304" width="34" height="34" rx="6"/>
+                  </g>
+                  <rect width="34" height="34" rx="6" fill="#172A22" fill-opacity=".6" stroke="#F8F3E8" stroke-width="2.5"/>
+                  <rect x="9" y="9" width="16" height="16" rx="3" fill="#7DB391"/><rect x="9" y="9" width="16" height="5" rx="2" fill="#A3D3B3"/>
+                  <rect x="47" y="9" width="16" height="16" rx="3" fill="#B08F6E"/><rect x="47" y="9" width="16" height="5" rx="2" fill="#C7A986"/>
+                  <rect x="85" y="9" width="16" height="16" rx="3" fill="#A3ABA5"/><rect x="85" y="9" width="16" height="5" rx="2" fill="#BDC4BF"/>
+                  <rect x="123" y="9" width="16" height="16" rx="3" fill="#C9A777"/><rect x="123" y="17" width="16" height="2" fill="#B08F60"/>
+                  <rect x="161" y="9" width="16" height="16" rx="3" fill="#8CB9C8"/><rect x="161" y="14" width="16" height="3" rx="1" fill="#B4DAE5"/>
+                  <rect x="199" y="9" width="16" height="16" rx="3" fill="#EAD9B0"/>
+                </g>
+              </svg>
+            </div>
+            <div class="companion" role="group" aria-label="Ferncove Recorder recording companion">
+              <div class="cmp-head"><svg class="logo"><use href="#i-logo"/></svg> Ferncove Recorder</div>
+              <div class="cmp-status"><span class="recdot"></span><span class="cmp-state">Recording</span><span class="chip plain">Wren's Meadow</span></div>
+              <p class="cmp-sub">Saved on this PC as you play.</p>
+              <div class="cmp-actions"><span class="btn primary lg">Stop &amp; Save</span><span class="btn secondary lg"><svg class="ic"><use href="#i-hide"/></svg>Hide</span></div>
+              <div class="cmp-foot">Play however you want. No goals, no timer.</div>
+            </div>
+          </div>
+        </div>
+      </figure>
+
+      <div class="m-specimens" id="c-states">
+        <div class="m-spec">
+          <div class="m-spec-cap"><b>C-states</b> · companion states besides Recording · same card, same two-line rhythm</div>
+          <div class="m-spec-row">
+            <div>
+              <div class="companion static" role="group" aria-label="Companion opening the world">
+                <div class="cmp-head"><svg class="logo"><use href="#i-logo"/></svg> Ferncove Recorder</div>
+                <div class="cmp-status"><span class="spin"></span><span class="cmp-state">Opening your world…</span></div>
+                <p class="cmp-sub" style="padding-left:27px">The game window will appear in a moment.</p>
+                <div class="cmp-actions"><span class="btn secondary lg block">Cancel</span></div>
+              </div>
+              <div class="tiny" style="margin:7px 2px 0">Starting · Cancel closes the game launch and keeps everything as it was.</div>
+            </div>
+            <div>
+              <div class="companion static" role="group" aria-label="Companion after the game closed">
+                <div class="cmp-head"><svg class="logo"><use href="#i-logo"/></svg> Ferncove Recorder</div>
+                <div class="cmp-status"><span class="tick warn"><svg class="ic"><use href="#i-alert"/></svg></span><span class="cmp-state">The game closed.</span></div>
+                <p class="cmp-sub" style="padding-left:31px">Your play so far is saved on this PC.</p>
+                <div class="cmp-actions"><span class="btn primary" style="flex:1">Finish &amp; check</span><span class="btn secondary">Open game again</span></div>
+              </div>
+              <div class="tiny" style="margin:7px 2px 0">Game closed or crashed · Finish &amp; check validates what was recorded; nothing is discarded.</div>
+            </div>
+            <div>
+              <div class="companion static" role="group" aria-label="Companion saving">
+                <div class="cmp-head"><svg class="logo"><use href="#i-logo"/></svg> Ferncove Recorder</div>
+                <div class="cmp-status"><span class="spin"></span><span class="cmp-state">Saving your session…</span></div>
+                <p class="cmp-sub" style="padding-left:27px">Closing Wren's Meadow and finishing the recording.</p>
+                <div class="cmp-actions"><span class="btn primary lg block is-disabled">Saving…</span></div>
+              </div>
+              <div class="tiny" style="margin:7px 2px 0">Stopping · button disabled immediately; the main window opens on the progress screen.</div>
+            </div>
+            <div>
+              <div class="toastwin" role="group" aria-label="Tray notification while hidden">
+                <div class="toast-top"><svg class="logo"><use href="#i-logo"/></svg> Ferncove Recorder · still running</div>
+                <b>Still recording Wren's Meadow</b>
+                <p>Click the leaf icon in the system tray to bring this window back.</p>
+              </div>
+              <div class="tiny" style="margin:7px 2px 0">Hidden · shown once as a Windows notification the first time Hide (or the companion's X) is used.</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="m-specimens" id="c2">
+        <div class="m-spec">
+          <div class="m-spec-cap"><b>C2</b> · Stop &amp; Save confirmation · opened from the companion's Stop &amp; Save button</div>
+          <div class="dialog narrow" style="width:452px" role="group" aria-label="Stop and save confirmation">
+            <div class="dialog-head">
+              <div class="dh"><h3>Stop and save this session?</h3></div>
+              <span class="xclose"><svg class="ic"><use href="#i-x"/></svg></span>
+            </div>
+            <div class="dialog-body">
+              <p>We'll close your world, finish the recording, and check it. Your session is saved on this PC — nothing is uploaded.</p>
+              <div class="dialog-inset"><svg class="ic"><use href="#i-folder"/></svg><span><b style="color:var(--ink)">Wren's Meadow</b> stays saved. You can continue it next time.</span></div>
+              <div class="dialog-actions"><span class="tiny" style="margin-right:auto">Esc keeps playing</span><span class="btn secondary focus-ring">Keep playing</span><span class="btn primary">Stop &amp; Save</span></div>
+            </div>
+          </div>
+        </div>
+        <div class="m-panel" style="width:398px">
+          <h3>Companion &amp; stop rules</h3>
+          <ul class="m-list">
+            <li><b>Companion X</b> hides to the tray; recording continues. Quitting from the tray opens this same confirmation.</li>
+            <li><b>Initial focus:</b> “Keep playing” when opened from the companion button; “Stop &amp; Save” when opened from tray Quit or the window close button.</li>
+            <li><b>One click, one action.</b> Stop &amp; Save disables immediately; there is no double-stop state.</li>
+            <li><b>Nothing is discarded</b> in this dialog, and never from a stray Esc or Enter.</li>
+            <li><b>No overlay on the game.</b> The companion never sits over the middle of the play area and never steals focus while playing.</li>
+            <li><b>Plain state:</b> “Wren's Meadow” is the world chip; there is no elapsed clock or target duration anywhere.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- ====================== 06 STOP & SAVE ====================== -->
+    <section class="m-sec" id="saving">
+      <div class="m-sec-head">
+        <div class="m-sec-kicker"><i></i>06 · Stop &amp; Save progress</div>
+        <h2>Three real steps, then a clear answer.</h2>
+        <p>After the confirmation, the main window returns with a short checklist of what is actually happening. Progress is measured, not animated: a step appears when it starts, and the bar tracks files checked. Closing the window is safe.</p>
+      </div>
+
+      <figure class="m-item" id="d0" style="margin-left:0;margin-right:0">
+        <figcaption class="m-cap"><span class="m-cap-id">D0</span><span class="m-cap-title">Finishing your session</span><span class="m-cap-tag">Saving · checking step in progress · real progress bar</span></figcaption>
+        <div class="m-frame-wrap">
+          <div class="win" aria-label="Saving progress screen">
+            <div class="tb"><svg class="logo"><use href="#i-logo"/></svg><span class="tb-title">Ferncove Recorder</span><span class="tb-btns"><span class="tb-btn"><svg viewBox="0 0 10 10"><path d="M1.5 5h7"/></svg></span><span class="tb-btn"><svg viewBox="0 0 10 10"><rect x="1.8" y="1.8" width="6.4" height="6.4" rx=".8"/></svg></span><span class="tb-btn"><svg viewBox="0 0 10 10"><path d="M2 2l6 6M8 2L2 8"/></svg></span></span></div>
+            <div class="appbar">
+              <div class="brand"><svg class="logo"><use href="#i-logo"/></svg> Ferncove Recorder</div>
+              <span class="spacer"></span>
+              <div class="user"><span class="avatar">M</span>Mira</div>
+            </div>
+            <div class="body" style="padding-top:8px">
+              <div class="savewrap">
+                <h1 class="h1">Finishing your session</h1>
+                <p class="lead">This usually takes a few seconds. Keep this window open, or close it — we'll pick up where we left off.</p>
+                <div class="steps">
+                  <div class="step">
+                    <span class="tick ok"><svg class="ic"><use href="#i-check"/></svg></span>
+                    <div class="sbody"><div class="st">World saved and closed</div><div class="ss">Wren's Meadow is safe for next time.</div></div>
+                  </div>
+                  <div class="step">
+                    <span class="tick ok"><svg class="ic"><use href="#i-check"/></svg></span>
+                    <div class="sbody"><div class="st">Recording file finished</div><div class="ss">318 MB saved to this PC.</div></div>
+                  </div>
+                  <div class="step">
+                    <span class="spin" aria-hidden="true"></span>
+                    <div class="sbody">
+                      <div class="st">Checking your recording</div>
+                      <div class="ss">Making sure it has everything the project needs.</div>
+                      <div class="bar"><i style="width:64%"></i></div>
+                    </div>
+                    <span class="pct">64%</span>
+                  </div>
+                </div>
+                <div class="savenote"><svg class="ic"><use href="#i-info"/></svg><span>You can close this window. If you do, finishing continues the next time you open Ferncove Recorder.</span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </figure>
+
+      <div class="m-specimens" id="d0-fail">
+        <div class="m-spec">
+          <div class="m-spec-cap"><b>D0-err</b> · Saving interrupted · error state inside the same layout</div>
+          <div class="savefail" role="group" aria-label="Saving failed">
+            <span class="badge-lg err" style="width:46px;height:46px"><svg class="ic lg"><use href="#i-alert"/></svg></span>
+            <div class="sb">
+              <h3>We couldn't finish saving</h3>
+              <p>Something interrupted the save, but your recording is still on this PC. Nothing is lost.</p>
+              <div class="what"><b>What happened:</b> the sessions folder was busy or unavailable.</div>
+              <div class="acts"><span class="btn primary"><svg class="ic"><use href="#i-retry"/></svg>Try again</span><span class="btn secondary">Open session folder</span></div>
+            </div>
+          </div>
+        </div>
+        <div class="m-panel" style="width:300px">
+          <h3>Progress rules</h3>
+          <ul class="m-list">
+            <li><b>Fixed order:</b> world saved &amp; closed → recording finished → checked. The game is never closed before the world is saved.</li>
+            <li><b>No fake bars.</b> The bar is files checked ÷ total files; “64%” appears only while checking actually runs.</li>
+            <li><b>Close anytime.</b> An unfinished session is queued and finished at next launch before Home appears.</li>
+            <li><b>Failure keeps everything.</b> Try again and Open session folder stay available; a session that still can't pass appears as “Couldn't use”.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- ====================== 07 VALIDATION RESULTS ====================== -->
+    <section class="m-sec" id="results">
+      <div class="m-sec-head">
+        <div class="m-sec-kicker"><i></i>07 · Validation result</div>
+        <h2>Good news, a small note, or an honest no.</h2>
+        <p>Every saved session ends on one of three honest results. All three use the same layout – badge, one sentence, three plain checks, where it lives on this PC – so the user always knows where they are. A failure never deletes anything and always says the world is safe.</p>
+      </div>
+
+      <figure class="m-item" id="d1" style="margin-left:0;margin-right:0">
+        <figcaption class="m-cap"><span class="m-cap-id">D1</span><span class="m-cap-title">Validation result</span><span class="m-cap-tag">Good · success · ready to share</span></figcaption>
+        <div class="m-frame-wrap">
+          <div class="win" aria-label="Validation result: good">
+            <div class="tb"><svg class="logo"><use href="#i-logo"/></svg><span class="tb-title">Ferncove Recorder</span><span class="tb-btns"><span class="tb-btn"><svg viewBox="0 0 10 10"><path d="M1.5 5h7"/></svg></span><span class="tb-btn"><svg viewBox="0 0 10 10"><rect x="1.8" y="1.8" width="6.4" height="6.4" rx=".8"/></svg></span><span class="tb-btn"><svg viewBox="0 0 10 10"><path d="M2 2l6 6M8 2L2 8"/></svg></span></span></div>
+            <div class="appbar"><div class="brand"><svg class="logo"><use href="#i-logo"/></svg> Ferncove Recorder</div><span class="spacer"></span><div class="user"><span class="avatar">M</span>Mira</div></div>
+            <div class="flow">
+              <span class="badge-lg ok"><svg class="ic"><use href="#i-check"/></svg></span>
+              <h1 class="result-h">Saved and ready to share.</h1>
+              <p class="result-lead">Your session is safe on this PC. We checked the recording, and it has everything the project needs.</p>
+              <div class="checkcard">
+                <div class="crow"><span class="tick ok"><svg class="ic"><use href="#i-check"/></svg></span><span class="ct">Game views</span><span class="cd">Clear and complete</span></div>
+                <div class="crow"><span class="tick ok"><svg class="ic"><use href="#i-check"/></svg></span><span class="ct">Controls &amp; movement</span><span class="cd">Recorded</span></div>
+                <div class="crow"><span class="tick ok"><svg class="ic"><use href="#i-check"/></svg></span><span class="ct">World details</span><span class="cd">Recorded</span></div>
+              </div>
+              <div class="savedstrip"><svg class="ic"><use href="#i-folder"/></svg><span><b>Saved on this PC</b> · Sessions › Today, 4:12 PM · 318 MB</span><span class="grow"></span><span class="slink">Open folder</span></div>
+              <div class="result-actions"><span class="btn primary lg"><svg class="ic"><use href="#i-upload"/></svg>Share this session</span><span class="btn secondary lg"><svg class="ic"><use href="#i-export"/></svg>Export a bundle</span><span class="btn ghost lg">Done — keep it on this PC</span></div>
+              <p class="tiny result-tiny">Nothing has been uploaded. Sharing is always your choice.</p>
+            </div>
+          </div>
+        </div>
+      </figure>
+
+      <figure class="m-item" id="d2" style="margin-left:0;margin-right:0">
+        <figcaption class="m-cap"><span class="m-cap-id">D2</span><span class="m-cap-title">Validation result</span><span class="m-cap-tag">Warning · saved with a note · still shareable</span></figcaption>
+        <div class="m-frame-wrap">
+          <div class="win" aria-label="Validation result: saved with a note">
+            <div class="tb"><svg class="logo"><use href="#i-logo"/></svg><span class="tb-title">Ferncove Recorder</span><span class="tb-btns"><span class="tb-btn"><svg viewBox="0 0 10 10"><path d="M1.5 5h7"/></svg></span><span class="tb-btn"><svg viewBox="0 0 10 10"><rect x="1.8" y="1.8" width="6.4" height="6.4" rx=".8"/></svg></span><span class="tb-btn"><svg viewBox="0 0 10 10"><path d="M2 2l6 6M8 2L2 8"/></svg></span></span></div>
+            <div class="appbar"><div class="brand"><svg class="logo"><use href="#i-logo"/></svg> Ferncove Recorder</div><span class="spacer"></span><div class="user"><span class="avatar">M</span>Mira</div></div>
+            <div class="flow">
+              <span class="badge-lg warn"><svg class="ic"><use href="#i-alert"/></svg></span>
+              <h1 class="result-h">Saved — with one note.</h1>
+              <p class="result-lead">The game paused for a moment, so a few seconds of views are missing. Everything else is complete, and this session is still useful.</p>
+              <div class="checkcard">
+                <div class="crow"><span class="tick warn"><svg class="ic"><use href="#i-alert"/></svg></span><span class="ct">Game views</span><span class="cd">A few views were skipped when the game paused</span></div>
+                <div class="crow"><span class="tick ok"><svg class="ic"><use href="#i-check"/></svg></span><span class="ct">Controls &amp; movement</span><span class="cd">Recorded</span></div>
+                <div class="crow"><span class="tick ok"><svg class="ic"><use href="#i-check"/></svg></span><span class="ct">World details</span><span class="cd">Recorded</span></div>
+              </div>
+              <div class="savedstrip"><svg class="ic"><use href="#i-folder"/></svg><span><b>Saved on this PC</b> · Sessions › Sat, Dec 12 · 84 MB</span><span class="grow"></span><span class="slink">Open folder</span></div>
+              <div class="result-actions"><span class="btn primary lg"><svg class="ic"><use href="#i-upload"/></svg>Share this session</span><span class="btn secondary lg"><svg class="ic"><use href="#i-export"/></svg>Export a bundle</span><span class="btn ghost lg">Done — keep it on this PC</span></div>
+              <p class="tiny result-tiny">The note travels with the session so the project knows what to expect. Nothing has been uploaded yet.</p>
+            </div>
+          </div>
+        </div>
+      </figure>
+
+      <figure class="m-item" id="d3" style="margin-left:0;margin-right:0">
+        <figcaption class="m-cap"><span class="m-cap-id">D3</span><span class="m-cap-title">Validation result</span><span class="m-cap-tag">Failed · couldn't use this recording · world is safe, nothing deleted</span></figcaption>
+        <div class="m-frame-wrap">
+          <div class="win" aria-label="Validation result: couldn't use this recording">
+            <div class="tb"><svg class="logo"><use href="#i-logo"/></svg><span class="tb-title">Ferncove Recorder</span><span class="tb-btns"><span class="tb-btn"><svg viewBox="0 0 10 10"><path d="M1.5 5h7"/></svg></span><span class="tb-btn"><svg viewBox="0 0 10 10"><rect x="1.8" y="1.8" width="6.4" height="6.4" rx=".8"/></svg></span><span class="tb-btn"><svg viewBox="0 0 10 10"><path d="M2 2l6 6M8 2L2 8"/></svg></span></span></div>
+            <div class="appbar"><div class="brand"><svg class="logo"><use href="#i-logo"/></svg> Ferncove Recorder</div><span class="spacer"></span><div class="user"><span class="avatar">M</span>Mira</div></div>
+            <div class="flow">
+              <span class="badge-lg err"><svg class="ic"><use href="#i-x"/></svg></span>
+              <h1 class="result-h">We couldn't use this recording.</h1>
+              <p class="result-lead">The game closed before the recording could finish, so this session is incomplete. Your world is safe, and nothing was uploaded.</p>
+              <div class="checkcard">
+                <div class="crow"><span class="tick err"><svg class="ic"><use href="#i-x"/></svg></span><span class="ct">Game views</span><span class="cd">Ended early when the game closed</span></div>
+                <div class="crow"><span class="tick ok"><svg class="ic"><use href="#i-check"/></svg></span><span class="ct">Controls &amp; movement</span><span class="cd">Recorded up to the end</span></div>
+                <div class="crow"><span class="tick ok"><svg class="ic"><use href="#i-check"/></svg></span><span class="ct">World details</span><span class="cd">Saved — Wren's Meadow is safe</span></div>
+              </div>
+              <div class="savedstrip"><svg class="ic"><use href="#i-folder"/></svg><span><b>Unfinished recording kept on this PC</b> · Sessions › Fri, Dec 11 · 31 MB</span><span class="grow"></span><span class="slink">Open folder</span></div>
+              <div class="result-actions"><span class="btn primary lg">Done</span><span class="btn secondary lg"><svg class="ic"><use href="#i-retry"/></svg>Try checking again</span><span class="btn ghost quiet-danger lg"><svg class="ic"><use href="#i-trash"/></svg>Delete this session…</span></div>
+              <p class="tiny result-tiny">Nothing was uploaded. You can keep this session on this PC, or delete it to free up space.</p>
+            </div>
+          </div>
+        </div>
+      </figure>
+
+      <div class="m-specimens">
+        <div class="m-spec" style="max-width:900px">
+          <div class="m-panel">
+            <h3>Validation rules</h3>
+            <div class="m-cols" style="margin-top:8px">
+              <ul class="m-list" style="margin-top:0">
+                <li><b>Three human checks</b> map to the recorder's real validation: game views (view, block-sample and view-state coverage), controls &amp; movement (play rows recorded consistently: moving, looking, jumping, digging, placing, hotbar), world details (state present and complete, no dropped state or write errors).</li>
+                <li><b>No jargon on screen:</b> never “eye frames”, “JSONL”, “shards”, “take”, or “BC dataset”. The technical report sits behind a plain “Details for the curious” disclosure in the real app and is never required to act.</li>
+              </ul>
+              <ul class="m-list" style="margin-top:0">
+                <li><b>Good</b> keeps the primary action on sharing, with export and “keep on this PC” equally visible. Not sharing is never framed as losing something.</li>
+                <li><b>Warning</b> keeps the same actions; the note explains itself in one sentence and is included with the session if shared.</li>
+                <li><b>Failed</b> still reassures first (“Your world is safe”), keeps the recording locally, offers a re-check, and never auto-deletes.</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ====================== 08 SHARE / EXPORT / UPLOAD ====================== -->
+    <section class="m-sec" id="share">
+      <div class="m-sec-head">
+        <div class="m-sec-kicker"><i></i>08 · Share, export, upload</div>
+        <h2>Sharing is a separate, deliberate click.</h2>
+        <p>Nothing uploads from saving or playing. The Share screen spells out exactly what would be sent, keeps Export and Delete beside it, and shows honest byte progress with a visible Cancel. Offline is a normal state, not an error.</p>
+      </div>
+
+      <figure class="m-item" id="e1" style="margin-left:0;margin-right:0">
+        <figcaption class="m-cap"><span class="m-cap-id">E1</span><span class="m-cap-title">Share this session</span><span class="m-cap-tag">Ready to upload · checked session · nothing sent yet</span></figcaption>
+        <div class="m-frame-wrap">
+          <div class="win" aria-label="Share this session, ready to upload">
+            <div class="tb"><svg class="logo"><use href="#i-logo"/></svg><span class="tb-title">Ferncove Recorder</span><span class="tb-btns"><span class="tb-btn"><svg viewBox="0 0 10 10"><path d="M1.5 5h7"/></svg></span><span class="tb-btn"><svg viewBox="0 0 10 10"><rect x="1.8" y="1.8" width="6.4" height="6.4" rx=".8"/></svg></span><span class="tb-btn"><svg viewBox="0 0 10 10"><path d="M2 2l6 6M8 2L2 8"/></svg></span></span></div>
+            <div class="appbar"><div class="brand"><svg class="logo"><use href="#i-logo"/></svg> Ferncove Recorder</div><span class="spacer"></span><div class="user"><span class="avatar">M</span>Mira</div></div>
+            <div class="body" style="padding:12px 26px 12px">
+              <div class="share-top"><span class="back"><svg class="ic"><use href="#i-left"/></svg>Today, 4:12 PM</span></div>
+              <div class="share-head">
+                <h1 class="h1">Share this session</h1>
+                <p class="lead share-lead">You choose what happens next. Uploading sends a copy to the Ferncove project; this session stays on this PC either way.</p>
+              </div>
+              <div class="share-grid">
+                <div class="stack">
+                  <div class="card scard">
+                    <svg class="thumb" viewBox="0 0 56 56" aria-hidden="true"><use href="#art-thumb"/></svg>
+                    <div class="si">
+                      <div class="st">Today, 4:12 PM</div>
+                      <div class="sm">Wren's Meadow · 22 min · 318 MB</div>
+                      <div class="sc-state ok"><svg class="ic"><use href="#i-check"/></svg>Checked — looks good</div>
+                    </div>
+                  </div>
+                  <div class="card sent">
+                    <h3 class="h3">What gets sent</h3>
+                    <div class="sent-row"><span class="tick ok"><svg class="ic"><use href="#i-check"/></svg></span><span><b>The recording</b> — how you played and a coarse view of nearby blocks</span></div>
+                    <div class="sent-row"><span class="tick ok"><svg class="ic"><use href="#i-check"/></svg></span><span><b>Session details</b> — date, length, and check result</span></div>
+                    <div class="sent-row"><span class="tick ok"><svg class="ic"><use href="#i-check"/></svg></span><span><b>A random contributor code</b> — not your name or account</span></div>
+                    <div class="sent-rule"></div>
+                    <div class="sent-note"><svg class="ic"><use href="#i-lock"/></svg><span>Your display name stays in this app. No account, email, chat, microphone, or camera data.</span></div>
+                  </div>
+                  <span class="btn ghost sm quiet-danger delete-line" style="align-self:flex-start"><svg class="ic"><use href="#i-trash"/></svg>Delete from this PC…</span>
+                </div>
+                <div class="stack">
+                  <div class="card side-card">
+                    <div class="sc-head"><span class="stile accent"><svg class="ic"><use href="#i-upload"/></svg></span><h3 class="h3">Send to the Ferncove project</h3></div>
+                    <p>Uses a normal internet connection. You can cancel anytime — your copy on this PC stays.</p>
+                    <span class="btn primary block lg">Upload session</span>
+                    <p class="tiny center">The server sees your IP address when you connect, as with any website.</p>
+                  </div>
+                  <div class="card side-card">
+                    <div class="sc-head"><span class="stile muted"><svg class="ic"><use href="#i-export"/></svg></span><h3 class="h3">Export a bundle (.zip)</h3></div>
+                    <p>Create a zip bundle on this PC to back it up or give to the Ferncove project. Nothing is sent anywhere.</p>
+                    <span class="btn secondary block lg">Export a bundle…</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </figure>
+
+      <figure class="m-item" id="e2" style="margin-left:0;margin-right:0">
+        <figcaption class="m-cap"><span class="m-cap-id">E2</span><span class="m-cap-title">Share this session</span><span class="m-cap-tag">Uploading · real bytes sent · honest ETA · cancel anytime</span></figcaption>
+        <div class="m-frame-wrap">
+          <div class="win" aria-label="Share this session, uploading">
+            <div class="tb"><svg class="logo"><use href="#i-logo"/></svg><span class="tb-title">Ferncove Recorder</span><span class="tb-btns"><span class="tb-btn"><svg viewBox="0 0 10 10"><path d="M1.5 5h7"/></svg></span><span class="tb-btn"><svg viewBox="0 0 10 10"><rect x="1.8" y="1.8" width="6.4" height="6.4" rx=".8"/></svg></span><span class="tb-btn"><svg viewBox="0 0 10 10"><path d="M2 2l6 6M8 2L2 8"/></svg></span></span></div>
+            <div class="appbar"><div class="brand"><svg class="logo"><use href="#i-logo"/></svg> Ferncove Recorder</div><span class="spacer"></span><div class="user"><span class="avatar">M</span>Mira</div></div>
+            <div class="body" style="padding:12px 26px 12px">
+              <div class="share-top"><span class="back"><svg class="ic"><use href="#i-left"/></svg>Today, 4:12 PM</span></div>
+              <div class="share-head">
+                <h1 class="h1">Share this session</h1>
+                <p class="lead share-lead">You choose what happens next. Uploading sends a copy to the Ferncove project; this session stays on this PC either way.</p>
+              </div>
+              <div class="share-grid">
+                <div class="stack">
+                  <div class="card scard">
+                    <svg class="thumb" viewBox="0 0 56 56" aria-hidden="true"><use href="#art-thumb"/></svg>
+                    <div class="si">
+                      <div class="st">Today, 4:12 PM</div>
+                      <div class="sm">Wren's Meadow · 22 min · 318 MB</div>
+                      <div class="sc-state info"><span class="spin" style="width:13px;height:13px;border-width:2px"></span>Uploading — you can leave this screen</div>
+                    </div>
+                  </div>
+                  <div class="card sent">
+                    <h3 class="h3">What gets sent</h3>
+                    <div class="sent-row"><span class="tick ok"><svg class="ic"><use href="#i-check"/></svg></span><span><b>The recording</b> — how you played and a coarse view of nearby blocks</span></div>
+                    <div class="sent-row"><span class="tick ok"><svg class="ic"><use href="#i-check"/></svg></span><span><b>Session details</b> — date, length, and check result</span></div>
+                    <div class="sent-row"><span class="tick ok"><svg class="ic"><use href="#i-check"/></svg></span><span><b>A random contributor code</b> — not your name or account</span></div>
+                    <div class="sent-rule"></div>
+                    <div class="sent-note"><svg class="ic"><use href="#i-lock"/></svg><span>Your display name stays in this app. No account, email, chat, microphone, or camera data.</span></div>
+                  </div>
+                  <span class="btn ghost sm quiet-danger delete-line" style="align-self:flex-start"><svg class="ic"><use href="#i-trash"/></svg>Delete from this PC…</span>
+                </div>
+                <div class="stack">
+                  <div class="card side-card compact">
+                    <div class="sc-head"><span class="stile accent"><svg class="ic"><use href="#i-upload"/></svg></span><h3 class="h3">Uploading…</h3><span class="pct-head">46%</span></div>
+                    <div class="bar" style="margin-top:9px"><i style="width:46%"></i></div>
+                    <div class="upload-caption"><span>148 MB of 318 MB</span><span>About 2 minutes left</span></div>
+                    <p>Keep using the app if you like. If you close it, the upload pauses and resumes later.</p>
+                    <span class="btn secondary block lg">Cancel upload</span>
+                    <p class="tiny center">Your copy on this PC stays safe.</p>
+                  </div>
+                  <div class="card side-card compact">
+                    <div class="sc-head"><span class="stile muted"><svg class="ic"><use href="#i-export"/></svg></span><h3 class="h3">Export a bundle (.zip)</h3></div>
+                    <p>Create a zip bundle on this PC to back it up or give to the Ferncove project. Nothing is sent anywhere.</p>
+                    <span class="btn secondary block lg">Export a bundle…</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </figure>
+
+      <figure class="m-item" id="e3" style="margin-left:0;margin-right:0">
+        <figcaption class="m-cap"><span class="m-cap-id">E3</span><span class="m-cap-title">Share this session</span><span class="m-cap-tag">Success · uploaded · receipt code · removal path stays visible</span></figcaption>
+        <div class="m-frame-wrap">
+          <div class="win" aria-label="Share this session, uploaded">
+            <div class="tb"><svg class="logo"><use href="#i-logo"/></svg><span class="tb-title">Ferncove Recorder</span><span class="tb-btns"><span class="tb-btn"><svg viewBox="0 0 10 10"><path d="M1.5 5h7"/></svg></span><span class="tb-btn"><svg viewBox="0 0 10 10"><rect x="1.8" y="1.8" width="6.4" height="6.4" rx=".8"/></svg></span><span class="tb-btn"><svg viewBox="0 0 10 10"><path d="M2 2l6 6M8 2L2 8"/></svg></span></span></div>
+            <div class="appbar"><div class="brand"><svg class="logo"><use href="#i-logo"/></svg> Ferncove Recorder</div><span class="spacer"></span><div class="user"><span class="avatar">M</span>Mira</div></div>
+            <div class="body" style="padding:12px 26px 12px">
+              <div class="share-top"><span class="back"><svg class="ic"><use href="#i-left"/></svg>Today, 4:12 PM</span></div>
+              <div class="share-head">
+                <h1 class="h1">Share this session</h1>
+                <p class="lead share-lead">You choose what happens next. Uploading sends a copy to the Ferncove project; this session stays on this PC either way.</p>
+              </div>
+              <div class="share-grid">
+                <div class="stack">
+                  <div class="card scard">
+                    <svg class="thumb" viewBox="0 0 56 56" aria-hidden="true"><use href="#art-thumb"/></svg>
+                    <div class="si">
+                      <div class="st">Today, 4:12 PM</div>
+                      <div class="sm">Wren's Meadow · 22 min · 318 MB</div>
+                      <div class="sc-state ok"><svg class="ic"><use href="#i-check"/></svg>Shared — thank you</div>
+                    </div>
+                  </div>
+                  <div class="card sent">
+                    <h3 class="h3">What gets sent</h3>
+                    <div class="sent-row"><span class="tick ok"><svg class="ic"><use href="#i-check"/></svg></span><span><b>The recording</b> — how you played and a coarse view of nearby blocks</span></div>
+                    <div class="sent-row"><span class="tick ok"><svg class="ic"><use href="#i-check"/></svg></span><span><b>Session details</b> — date, length, and check result</span></div>
+                    <div class="sent-row"><span class="tick ok"><svg class="ic"><use href="#i-check"/></svg></span><span><b>A random contributor code</b> — not your name or account</span></div>
+                    <div class="sent-rule"></div>
+                    <div class="sent-note"><svg class="ic"><use href="#i-lock"/></svg><span>Your display name stays in this app. No account, email, chat, microphone, or camera data.</span></div>
+                  </div>
+                  <span class="btn ghost sm quiet-danger delete-line" style="align-self:flex-start"><svg class="ic"><use href="#i-trash"/></svg>Delete from this PC…</span>
+                </div>
+                <div class="stack">
+                  <div class="card side-card compact">
+                    <div class="sc-head"><span class="stile ok"><svg class="ic"><use href="#i-check"/></svg></span><h3 class="h3">Uploaded — thank you!</h3></div>
+                    <p>Your session is now part of the Ferncove project. Thank you for helping a small AI learn.</p>
+                    <div class="receipt" style="margin-top:0"><span>Receipt</span><b>MC-7K4P-2QX9</b></div>
+                    <p class="tiny" style="margin-top:6px">Keep this code to remove it later: <span class="link">Ask to remove this session</span></p>
+                    <span class="btn primary block lg" style="margin-top:9px">Done</span>
+                  </div>
+                  <div class="card side-card compact">
+                    <div class="sc-head"><span class="stile muted"><svg class="ic"><use href="#i-export"/></svg></span><h3 class="h3">Export a bundle (.zip)</h3></div>
+                    <p>Create a zip bundle on this PC to back it up or give to the Ferncove project. Nothing is sent anywhere.</p>
+                    <span class="btn secondary block lg">Export a bundle…</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </figure>
+
+      <figure class="m-item" id="e4" style="margin-left:0;margin-right:0">
+        <figcaption class="m-cap"><span class="m-cap-id">E4</span><span class="m-cap-title">Share this session</span><span class="m-cap-tag">Offline · upload waits, export still works, nothing is lost</span></figcaption>
+        <div class="m-frame-wrap">
+          <div class="win" aria-label="Share this session, offline">
+            <div class="tb"><svg class="logo"><use href="#i-logo"/></svg><span class="tb-title">Ferncove Recorder</span><span class="tb-btns"><span class="tb-btn"><svg viewBox="0 0 10 10"><path d="M1.5 5h7"/></svg></span><span class="tb-btn"><svg viewBox="0 0 10 10"><rect x="1.8" y="1.8" width="6.4" height="6.4" rx=".8"/></svg></span><span class="tb-btn"><svg viewBox="0 0 10 10"><path d="M2 2l6 6M8 2L2 8"/></svg></span></span></div>
+            <div class="appbar"><div class="brand"><svg class="logo"><use href="#i-logo"/></svg> Ferncove Recorder</div><span class="spacer"></span><div class="user"><span class="avatar">M</span>Mira</div></div>
+            <div class="body" style="padding:12px 26px 12px">
+              <div class="share-top"><span class="back"><svg class="ic"><use href="#i-left"/></svg>Today, 4:12 PM</span></div>
+              <div class="share-head">
+                <h1 class="h1">Share this session <span class="chip info" style="transform:translateY(-1px)"><svg class="ic"><use href="#i-cloud-off"/></svg>Offline</span></h1>
+                <p class="lead share-lead">You're offline. You can still export this session; sharing will work when you're back online.</p>
+              </div>
+              <div class="share-grid">
+                <div class="stack">
+                  <div class="card scard">
+                    <svg class="thumb" viewBox="0 0 56 56" aria-hidden="true"><use href="#art-thumb"/></svg>
+                    <div class="si">
+                      <div class="st">Today, 4:12 PM</div>
+                      <div class="sm">Wren's Meadow · 22 min · 318 MB</div>
+                      <div class="sc-state ok"><svg class="ic"><use href="#i-check"/></svg>Checked — looks good</div>
+                    </div>
+                  </div>
+                  <div class="card sent">
+                    <h3 class="h3">What gets sent</h3>
+                    <div class="sent-row"><span class="tick ok"><svg class="ic"><use href="#i-check"/></svg></span><span><b>The recording</b> — how you played and a coarse view of nearby blocks</span></div>
+                    <div class="sent-row"><span class="tick ok"><svg class="ic"><use href="#i-check"/></svg></span><span><b>Session details</b> — date, length, and check result</span></div>
+                    <div class="sent-row"><span class="tick ok"><svg class="ic"><use href="#i-check"/></svg></span><span><b>A random contributor code</b> — not your name or account</span></div>
+                    <div class="sent-rule"></div>
+                    <div class="sent-note"><svg class="ic"><use href="#i-lock"/></svg><span>Your display name stays in this app. No account, email, chat, microphone, or camera data.</span></div>
+                  </div>
+                  <span class="btn ghost sm quiet-danger delete-line" style="align-self:flex-start"><svg class="ic"><use href="#i-trash"/></svg>Delete from this PC…</span>
+                </div>
+                <div class="stack">
+                  <div class="card side-card">
+                    <div class="sc-head"><span class="stile muted"><svg class="ic"><use href="#i-cloud-off"/></svg></span><h3 class="h3">You're offline</h3></div>
+                    <p>Connect to the internet to share this session. Nothing is lost — it stays on this PC until you upload or delete it.</p>
+                    <span class="btn secondary block lg"><svg class="ic"><use href="#i-retry"/></svg>Try again</span>
+                    <p class="tiny center">We'll check your connection when you click.</p>
+                  </div>
+                  <div class="card side-card">
+                    <div class="sc-head"><span class="stile muted"><svg class="ic"><use href="#i-export"/></svg></span><h3 class="h3">Export a bundle (.zip)</h3></div>
+                    <p>Create a zip bundle on this PC to back it up or give to the Ferncove project. Nothing is sent anywhere.</p>
+                    <span class="btn secondary block lg">Export a bundle…</span>
+                    <p class="tiny center">Works offline.</p>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </figure>
+
+      <div class="m-specimens" id="e0">
+        <div class="m-spec">
+          <div class="m-spec-cap"><b>E0</b> · Export consent · shown before a bundle .zip is created · matches the Data Grant v1.0 in <code>assets/DATA_GRANT.txt</code></div>
+          <div class="dialog" style="width:560px" role="group" aria-label="Export bundle consent">
+            <div class="dialog-head">
+              <div class="dh"><h3>Export this session?</h3><div class="dsub">Creates one .zip bundle on this PC. Nothing is sent anywhere.</div></div>
+              <span class="xclose"><svg class="ic"><use href="#i-x"/></svg></span>
+            </div>
+            <div class="dialog-body">
+              <p>You're about to make a <b style="color:var(--ink)">Ferncove data bundle</b> from “Today, 4:12 PM”. If you give this file to the Ferncove project, its maintainers and approved researchers may keep, study, copy, and process it to research, train, test, and improve Ferncove agents and world models. You keep ownership of your data. The project won't sell it or publish your raw session.</p>
+              <div class="dialog-inset"><svg class="ic"><use href="#i-folder"/></svg><span><b style="color:var(--ink)">Inside:</b> how you played (20 times a second), coarse nearby-block views (not screenshots), session details, and a random contributor code. <b style="color:var(--ink)">Not inside:</b> your display name, chat, logs, or the world save.</span></div>
+              <div class="consent" style="margin-top:12px"><i class="cbx"></i><span>I understand what's in this bundle and agree to the <span class="link">Ferncove Data Grant (v1.0)</span>. I choose each export myself.</span></div>
+              <div class="dialog-actions"><span class="tiny" style="margin-right:auto">Esc cancels</span><span class="btn secondary">Cancel</span><span class="btn primary is-disabled">Export bundle…</span></div>
+            </div>
+          </div>
+        </div>
+        <div class="m-spec" id="e0-done">
+          <div class="m-spec-cap"><b>E0-done</b> · After export · bundle ID, file name, no forced next step</div>
+          <div class="dialog narrow" style="width:320px" role="group" aria-label="Bundle exported">
+            <div class="dialog-head">
+              <div class="dh"><h3>Bundle saved</h3><div class="dsub">ferncove-20261214-7k4p2qx9.zip · 318 MB</div></div>
+              <span class="xclose"><svg class="ic"><use href="#i-x"/></svg></span>
+            </div>
+            <div class="dialog-body">
+              <div class="receipt" style="margin-top:0"><span>Bundle ID</span><b>b_7k4p2qx9</b></div>
+              <p style="margin-top:9px;font-size:12.5px;line-height:18px">It's on this PC, in your Exports folder. Give it to the Ferncove project only if you want to — nothing has been sent.</p>
+              <div class="dialog-actions"><span class="btn ghost sm">Open folder</span><span class="btn primary">Done</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="m-specimens">
+        <div class="m-spec" style="max-width:900px">
+          <div class="m-panel">
+            <h3>Share, export &amp; upload rules</h3>
+            <div class="m-cols" style="margin-top:8px">
+              <ul class="m-list" style="margin-top:0">
+                <li><b>Opt-in every time.</b> No upload starts from saving, closing, updating, or “while you're away”. There is no auto-upload setting to misread.</li>
+                <li><b>Real progress only.</b> Bytes sent ÷ total bytes, and ETA from the measured rate over the last 15 seconds. When rate is unknown, show “Checking your connection…” instead of a guess.</li>
+                <li><b>Cancel is always visible</b> during an upload. It stops immediately, deletes any partial server-side chunks, and leaves the local session untouched.</li>
+              </ul>
+              <ul class="m-list" style="margin-top:0">
+                <li><b>Closing the app during upload</b> pauses it; the session row shows “Upload paused” and the Share screen offers “Resume upload”. Resuming re-sends only missing chunks.</li>
+                <li><b>Receipts replace accounts.</b> After upload, a short receipt code is stored with the session and shown in Contributions → Receipt. Removal requests use that code.</li>
+                <li><b>Export never moves data.</b> It writes a new .zip bundle through the native save picker; the original session stays listed until deleted.</li>
+              </ul>
+            </div>
+            <p class="m-note" style="margin-top:10px;padding-top:9px;border-top:1px solid var(--line)"><b style="color:var(--ink)">Backend alignment (v1 crate):</b> the current <code>ferncove/apps/recorder</code> crate contributes through an exported <code>.zip</code> bundle with a data-grant consent (E0) and has no upload service yet. In that build, make the Export card the single primary action on this screen and omit the Upload card and E2–E4. The Upload card and E2–E4 above are the upload-enabled variant so they are ready when an upload endpoint exists.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ====================== 09 SETTINGS & ABOUT ====================== -->
+    <section class="m-sec" id="settings">
+      <div class="m-sec-head">
+        <div class="m-sec-kicker"><i></i>09 · Settings &amp; About</div>
+        <h2>Almost nothing to configure, and that is the point.</h2>
+        <p>Settings contains only what a person might genuinely want to change: their display name, where sessions live, the agreement, and removing a shared copy. There are no toggles that quietly turn sharing on, and About states plainly what the app is and what it never does.</p>
+      </div>
+
+      <figure class="m-item" id="f1" style="margin-left:0;margin-right:0">
+        <figcaption class="m-cap"><span class="m-cap-id">F1</span><span class="m-cap-title">Settings</span><span class="m-cap-tag">Default view · three short cards</span></figcaption>
+        <div class="m-frame-wrap">
+          <div class="win" aria-label="Settings">
+            <div class="tb"><svg class="logo"><use href="#i-logo"/></svg><span class="tb-title">Ferncove Recorder</span><span class="tb-btns"><span class="tb-btn"><svg viewBox="0 0 10 10"><path d="M1.5 5h7"/></svg></span><span class="tb-btn"><svg viewBox="0 0 10 10"><rect x="1.8" y="1.8" width="6.4" height="6.4" rx=".8"/></svg></span><span class="tb-btn"><svg viewBox="0 0 10 10"><path d="M2 2l6 6M8 2L2 8"/></svg></span></span></div>
+            <div class="appbar">
+              <div class="brand"><svg class="logo"><use href="#i-logo"/></svg> Ferncove Recorder</div>
+              <div class="nav"><span class="nav-item">Home</span><span class="nav-item">Contributions</span><span class="nav-item on">Settings</span></div>
+              <span class="spacer"></span>
+              <div class="user"><span class="avatar">M</span>Mira</div>
+            </div>
+            <div class="body" style="padding:14px 26px 12px">
+              <div class="set-head">
+                <div class="pinfo"><h1 class="h1">Settings</h1><p class="lead">Simple on purpose. There isn't much to set up.</p></div>
+                <span class="about-link">About &amp; privacy →</span>
+              </div>
+              <div class="card set-card">
+                <div class="set-row">
+                  <div class="info"><div class="lab">Display name</div><div class="hlp">Used only in this app to greet you. Not included in bundles or uploads.</div></div>
+                  <div class="ctl"><span class="input namebox">Mira</span><span class="btn secondary">Save</span></div>
+                </div>
+              </div>
+              <div class="card set-card">
+                <div class="set-row">
+                  <div class="info"><div class="lab">Save location</div><div class="hlp">Local app data › Ferncove Recorder</div></div>
+                  <div class="ctl"><span class="btn secondary sm"><svg class="ic"><use href="#i-folder"/></svg>Open folder</span><span class="btn ghost sm">Change…</span></div>
+                </div>
+                <div class="set-row">
+                  <div class="info"><div class="lab">Storage</div><div class="hlp">1.4 GB used by 5 sessions. Deleting a session frees its space right away.</div></div>
+                  <div class="ctl"><span class="btn ghost sm">Manage sessions</span></div>
+                </div>
+              </div>
+              <div class="card set-card">
+                <div class="statement"><svg class="ic"><use href="#i-lock"/></svg>Sessions are never uploaded unless you click Upload session.</div>
+                <div class="set-row">
+                  <div class="info"><div class="lab">Plain-language agreement</div><div class="hlp">The short version you agreed to when you started.</div></div>
+                  <div class="ctl"><span class="btn secondary sm">Read</span></div>
+                </div>
+                <div class="set-row">
+                  <div class="info"><div class="lab">Shared sessions</div><div class="hlp">Remove a session you shared from the project using its receipt code.</div></div>
+                  <div class="ctl"><span class="btn secondary sm">Remove…</span></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </figure>
+
+      <figure class="m-item" id="f2" style="margin-left:0;margin-right:0">
+        <figcaption class="m-cap"><span class="m-cap-id">F2</span><span class="m-cap-title">About &amp; privacy</span><span class="m-cap-tag">Sub-view of Settings · what the app is, what it never does</span></figcaption>
+        <div class="m-frame-wrap">
+          <div class="win" aria-label="About and privacy">
+            <div class="tb"><svg class="logo"><use href="#i-logo"/></svg><span class="tb-title">Ferncove Recorder</span><span class="tb-btns"><span class="tb-btn"><svg viewBox="0 0 10 10"><path d="M1.5 5h7"/></svg></span><span class="tb-btn"><svg viewBox="0 0 10 10"><rect x="1.8" y="1.8" width="6.4" height="6.4" rx=".8"/></svg></span><span class="tb-btn"><svg viewBox="0 0 10 10"><path d="M2 2l6 6M8 2L2 8"/></svg></span></span></div>
+            <div class="appbar">
+              <div class="brand"><svg class="logo"><use href="#i-logo"/></svg> Ferncove Recorder</div>
+              <div class="nav"><span class="nav-item">Home</span><span class="nav-item">Contributions</span><span class="nav-item on">Settings</span></div>
+              <span class="spacer"></span>
+              <div class="user"><span class="avatar">M</span>Mira</div>
+            </div>
+            <div class="body" style="padding:12px 26px 12px">
+              <span class="back"><svg class="ic"><use href="#i-left"/></svg>Settings</span>
+              <div class="about-hero">
+                <svg class="logo"><use href="#i-logo"/></svg>
+                <div><h1>Ferncove Recorder</h1><p>Version 1.0.0 · Windows 10 and 11 · December 2026</p></div>
+              </div>
+              <p class="about-para">A small desktop app from the Ferncove project. It records human play sessions in Luanti with the Mineclonia game so a small AI can learn to play. Free, with no accounts, ads, or tracking.</p>
+              <div class="trustcall"><svg class="ic"><use href="#i-shield"/></svg><span>Recordings stay on this PC until you choose to share them. You can export or delete them at any time.</span></div>
+              <div class="card about-list">
+                <div class="set-row">
+                  <div class="info"><div class="lab">How your data is used</div><div class="hlp">A plain-language page about what happens to shared sessions.</div></div>
+                  <div class="ctl"><span class="btn secondary sm"><svg class="ic"><use href="#i-external"/></svg>Open</span></div>
+                </div>
+                <div class="set-row">
+                  <div class="info"><div class="lab">Third-party notices</div><div class="hlp">Luanti, Mineclonia, and other open-source pieces.</div></div>
+                  <div class="ctl"><span class="btn secondary sm">View</span></div>
+                </div>
+                <div class="set-row">
+                  <div class="info"><div class="lab">Updates</div><div class="hlp">You're up to date. Updates are never installed without asking.</div></div>
+                  <div class="ctl"><span class="btn ghost sm">Check now</span></div>
+                </div>
+                <div class="set-row">
+                  <div class="info"><div class="lab">Project website</div><div class="hlp">Read about Ferncove and its research.</div></div>
+                  <div class="ctl"><span class="btn secondary sm"><svg class="ic"><use href="#i-external"/></svg>Open</span></div>
+                </div>
+              </div>
+              <p class="about-foot">Luanti and Mineclonia are independent open-source projects and are not affiliated with this app or with Mojang or Microsoft. No telemetry. No analytics. No account.</p>
+            </div>
+          </div>
+        </div>
+      </figure>
+    </section>
+
+
+    <!-- ====================== 10 GUARDRAILS ====================== -->
+    <section class="m-sec" id="guardrails">
+      <div class="m-sec-head">
+        <div class="m-sec-kicker"><i></i>10 · Guardrails</div>
+        <h2>What we deliberately left out.</h2>
+        <p>Calm is a set of refusals. These rules matter as much as any screen above; the README expands them into interaction rules and microcopy.</p>
+      </div>
+      <div class="m-guard">
+        <div class="m-panel g-yes">
+          <h3>Always</h3>
+          <ul>
+            <li>Save on this PC first. Every session exists locally before any sharing is offered.</li>
+            <li>One clear next step per screen, visually heaviest by colour, not by size alone.</li>
+            <li>Ask before every upload, per session, in plain words with a visible Cancel.</li>
+            <li>Show real progress: real steps, real bytes, honest “about 2 minutes left”.</li>
+            <li>Use the same words everywhere: session, world, share, on this PC.</li>
+          </ul>
+        </div>
+        <div class="m-panel g-no">
+          <h3>Never</h3>
+          <ul>
+            <li>Pre-checked consent, bundled upload, or auto-upload in the background.</li>
+            <li>Timers, goals, streaks, daily tasks, forced routes, or “you played less than…” guilt.</li>
+            <li>Fake progress, fake urgency, fake “12 people are playing now”.</li>
+            <li>“Are you sure you want to lose your contribution?” shaming when deleting or leaving.</li>
+            <li>Terminal logs, JSON, shards, epochs, or model jargon in the main flow.</li>
+            <li>Launcher chrome: news feeds, mod lists, servers, friends, badges, splash ads.</li>
+          </ul>
+        </div>
+        <div class="m-panel g-rule">
+          <h3>If the user closes…</h3>
+          <ul>
+            <li><b>Companion X:</b> hides to the tray; recording continues; the tray icon stays visible.</li>
+            <li><b>Tray Quit or taskbar close while recording:</b> asks “Stop and save this session?”</li>
+            <li><b>Window X while saving:</b> finishing resumes on next launch; nothing is lost.</li>
+            <li><b>Game closes unexpectedly:</b> “The game closed. Your play so far is saved.” → Finish &amp; check.</li>
+            <li><b>App crash or power loss:</b> next launch offers “Finish saving last session”.</li>
+          </ul>
+        </div>
+      </div>
+      <div class="m-panel" style="margin-top:16px">
+        <h3>Closing during a recording — one path, no dead ends</h3>
+        <div class="m-flow">
+          <div class="m-step"><b>Playing</b>Companion shows Recording · Stop &amp; Save</div>
+          <span class="m-arr">→</span>
+          <div class="m-step"><b>Click X on companion</b>Hides to system tray. Recording continues.</div>
+          <span class="m-arr">→</span>
+          <div class="m-step"><b>Quit from tray</b>“Stop and save this session?” Keep playing / Stop &amp; Save</div>
+          <span class="m-arr">→</span>
+          <div class="m-step"><b>World saved &amp; closed</b>Recording finalized, then checked</div>
+          <span class="m-arr">→</span>
+          <div class="m-step"><b>Result</b>Good · Has a note · Couldn't use — always kept locally</div>
+        </div>
+      </div>
+      <p class="m-footer">Ferncove Recorder — design mockup v1.0 · December 2026. Companion document: <b>README.md</b> (rationale, screen map, wireframes, full microcopy, interaction rules). All illustrations and icons are original CSS/SVG shapes; no copyrighted assets are used.</p>
+    </section>
+  </main>
+</div>
+</body>
+</html>

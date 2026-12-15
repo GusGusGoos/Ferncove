@@ -1,0 +1,62 @@
+name: Draft Windows release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (without leading v), e.g. 0.1.0"
+        required: true
+        default: "0.1.0"
+
+permissions:
+  contents: write
+
+jobs:
+  draft:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build non-GPU apps
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($app in 'reviewer','player','relay') {
+            Write-Host "== building $app =="
+            Push-Location "apps/$app"
+            try {
+              cargo build --release
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            } finally { Pop-Location }
+          }
+      - name: Package non-GPU apps
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          .\scripts\release.ps1 -Release "${{ inputs.version }}" -SkipRecorder
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ferncove-non-gpu-${{ inputs.version }}
+          path: |
+            release/*.zip
+            release/SHA256SUMS.txt
+      - name: Create draft GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = "v${{ inputs.version }}"
+          $files = @(Get-ChildItem -LiteralPath release -File -Filter '*.zip' | ForEach-Object { $_.FullName })
+          $files += (Join-Path (Get-Location) 'release/SHA256SUMS.txt')
+          $notes = @"
+          Ferncove ${{ inputs.version }} Windows x64 release.
+
+          This draft was built by CI with the non-GPU apps: Ferncove Review,
+          Ferncove Player and Ferncove Relay. Attach the locally built
+          Ferncove-Recorder zip (pinned Luanti/Mineclonia), then update
+          SHA256SUMS.txt and publish.
+          "@
+          gh release create $tag @files --draft --title "Ferncove ${{ inputs.version }}" --notes $notes
